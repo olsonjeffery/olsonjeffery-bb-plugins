@@ -1527,19 +1527,37 @@ export function SpoolerThreadList({
         icon: "Trash2",
         danger: true,
       },
+      // Filing comes before spooling: the Move-to-section block sits above
+      // the Spools block in the menu.
+      { kind: "separator" },
+      { kind: "header", label: "Move to section" },
+      // The unfiled bucket leads the block — it IS a section option now, not
+      // a trailing "No section" (same update: sectionId -> null).
+      {
+        kind: "item",
+        id: "section-none",
+        label: "Inbox",
+        icon: "Inbox",
+        checked: menuThread.sectionId === null,
+      },
+      ...sections.map(
+        (section): SpoolerMenuItem => ({
+          kind: "item",
+          id: `section:${section.id}`,
+          label: section.name,
+          icon: "Folder",
+          checked: menuThread.sectionId === section.id,
+        }),
+      ),
       // Spool actions under one "Spools" header: members get a queue
       // reorder (Move to top), a release, and throw targets (spools never
       // nest, throw breaks out first); plain threads create a spool or
-      // throw onto an existing one.
+      // throw onto an existing one. The header is unconditional now that
+      // the block no longer rides directly under Delete.
+      { kind: "separator" as const },
+      { kind: "header" as const, label: "Spools" },
       ...(spoolIdByThreadId.has(menuThread.id)
         ? [
-            {
-              kind: "separator" as const,
-            },
-            {
-              kind: "header" as const,
-              label: "Spools",
-            },
             {
               kind: "item" as const,
               id: "spool:move-top",
@@ -1561,49 +1579,12 @@ export function SpoolerThreadList({
               icon: "Spool",
             },
           ]),
-      ...(spoolThrowTargetIds(menuThread.id).length > 0
-        ? [
-            // A member's release already sits under the Spools header; a
-            // plain thread still needs the header before its throw targets.
-            ...(spoolIdByThreadId.has(menuThread.id)
-              ? []
-              : [
-                  {
-                    kind: "separator" as const,
-                  },
-                  {
-                    kind: "header" as const,
-                    label: "Spools",
-                  },
-                ]),
-            ...spoolThrowTargetIds(menuThread.id).map(
-              (spoolId): SpoolerMenuItem => ({
-                kind: "item" as const,
-                id: `spool-throw:${spoolId}`,
-                label: spoolById.get(spoolId)?.title ?? "Spool",
-                icon: "Layers",
-              }),
-            ),
-          ]
-        : []),
-      { kind: "separator" },
-      { kind: "header", label: "Move to section" },
-      // The unfiled bucket leads the block — it IS a section option now, not
-      // a trailing "No section" (same update: sectionId -> null).
-      {
-        kind: "item",
-        id: "section-none",
-        label: "Inbox",
-        icon: "Inbox",
-        checked: menuThread.sectionId === null,
-      },
-      ...sections.map(
-        (section): SpoolerMenuItem => ({
-          kind: "item",
-          id: `section:${section.id}`,
-          label: section.name,
-          icon: "Folder",
-          checked: menuThread.sectionId === section.id,
+      ...spoolThrowTargetIds(menuThread.id).map(
+        (spoolId): SpoolerMenuItem => ({
+          kind: "item" as const,
+          id: `spool-throw:${spoolId}`,
+          label: spoolById.get(spoolId)?.title ?? "Spool",
+          icon: "Layers",
         }),
       ),
       { kind: "item", id: "copy-link", label: "Copy link", icon: "Copy" },

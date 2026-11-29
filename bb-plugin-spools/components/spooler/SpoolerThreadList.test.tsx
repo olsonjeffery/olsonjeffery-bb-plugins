@@ -601,6 +601,32 @@ describe("actions", () => {
     expect(Object.keys(call.set ?? {})).toEqual(["spoolJoined"]);
     expect(((call.set ?? {})["spoolJoined"] ?? 0) as number).toBeLessThan(0);
   });
+
+  it("files before spooling: the Move-to-section block rides above Spools", async () => {
+    const slot = renderThreads(
+      [makeThread({ id: "t-order" })],
+      { sections: [makeSection({ id: "sec-a", name: "Lab" })] },
+    );
+    fireEvent.click(
+      slot.container.querySelector(
+        '[data-sidebar-thread-id="t-order"] [aria-label="More actions"]',
+      ) as HTMLElement,
+    );
+    const order = Array.from(screen.getByRole("menu").children).map((node) => {
+      const el = node as HTMLElement;
+      if (el.classList.contains("spooler-menu-header")) return `header:${el.textContent}`;
+      return `item:${el.textContent}`;
+    });
+    // Filing first: sections, then spools.
+    expect(order.indexOf("header:Move to section"))
+      .toBeLessThan(order.indexOf("item:Lab"));
+    expect(order.indexOf("item:Lab"))
+      .toBeLessThan(order.indexOf("item:Create Spool from this Thread"));
+    // The Spools block keeps its own header right above its first item.
+    expect(order.indexOf("header:Spools"))
+      .toBe(order.indexOf("item:Create Spool from this Thread") - 1);
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
 });
 
 describe("swipe actions", () => {

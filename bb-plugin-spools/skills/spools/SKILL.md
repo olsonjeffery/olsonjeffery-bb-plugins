@@ -131,8 +131,8 @@ collapsed and expanded, so the outer row never duplicates the panel:
   the menu never navigates). Mouse keeps right-click.
 - **Context menu order** (threads): Open in split · Pin/Unpin · read /
   unread (+ family read) · Rename… · **Archive** · **Delete…** (danger) ·
-  a **Spools** block (create, or for members move-to-top / release / throw
-  targets) · a **Move to section** block · Copy link last. Renames still
+  a **Move to section** block · a **Spools** block (create, or for members
+  move-to-top / release / throw targets) · Copy link last. Renames still
   work inline via double-click.
 - The menu clamps into the viewport from its MEASURED height: the top
   shifts upward so the whole menu stays in view; it scrolls internally
@@ -227,8 +227,8 @@ collapsed and expanded, so the outer row never duplicates the panel:
 - **Row context menu** (⋯ click, right-click, or press-and-hold): Open in
   split, pin, mark read/unread, mark family read (whole tree), rename,
   **archive**, **delete…** (order: right below Rename, in the top block),
-  the Spools block (for members: Move to top above Remove from spool), the
-  Move-to-section block, then Copy link. Delete routes the host's
+  the Move-to-section block, the Spools block (for members: Move to top
+  above Remove from spool), then Copy link. Delete routes the host's
   confirmation.
 
 ## Thread spools
@@ -279,9 +279,9 @@ by the spool's *lead* thread). Details:
   every spool and its members for one-click navigation.
 - Menu affordances: the card's ⋯ opens the **spool menu** (open lead /
   move-all-to-section / archive-spool-threads / **unspool**); thread menus
-  carry the **Spools** block — *Create spool from this thread* or, for
-  members, *Move to top* then *Remove from spool* followed by the
-  throw-onto-spool targets. *Move to top* promotes the member (+ its
+  carry the **Move to section** block, then the **Spools** block —
+  *Create spool from this thread* or, for members, *Move to top* then
+  *Remove from spool* followed by the throw-onto-spool targets. *Move to top* promotes the member (+ its
   in-spool family, order preserved) to the head of the roster by rewriting
   only `spoolJoined` — a fresh `-Date.now()` top stamp that out-sorts every
   existing member while the lead role and the frozen title stay untouched.

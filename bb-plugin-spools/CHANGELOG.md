@@ -4,6 +4,16 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.14.1 — 2026-11-16
+
+### Changed
+- **File before spool: the thread context menu now reads the **Move to
+  section** block above the **Spools** block** (Open in split · Pin · read
+  · Rename · Archive · Delete · Move to section · Spools · Copy link).
+  The Spools block carries its own header unconditionally now, so the
+  plain-thread "Create Spool from this Thread" entry no longer butts
+  against the section list.
+
 ## 0.14.0 — 2026-11-16
 
 ### Added
