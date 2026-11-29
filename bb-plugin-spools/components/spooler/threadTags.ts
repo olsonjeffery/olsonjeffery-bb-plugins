@@ -304,3 +304,29 @@ export function useThreadTags(sdk: TagsSdkClient | null): UseThreadTagsResult {
     tagFor,
   };
 }
+
+/** The other plugin's `thread_set_tag` contract's output, minimally read. */
+export const threadSetTagOutputSchema = z.object({
+  tagId: z.string().nullable(),
+}).strip();
+
+/** The one write path: the thread's one tag, set (add), switched (edit), or
+ *  cleared (remove) through the other plugin's `thread_set_tag` RPC. Tag
+ *  definitions stay in Thread Tags' own settings; this only moves the
+ *  assignment. The write publishes `tags-changed`, so every open client —
+ *  Spools' own badges and rollups included — refreshes on the signal.
+ *  Returns the tag id the thread wears after the write. */
+export async function setThreadTagOn(
+  sdk: TagsSdkClient,
+  threadId: string,
+  tagId: string | null,
+): Promise<string | null> {
+  return threadSetTagOutputSchema.parse(
+    await sdk.plugins.callRpc({
+      pluginId: THREAD_TAGS_PLUGIN_ID,
+      method: "thread_set_tag",
+      input: { threadId, tagId },
+      outputSchema: threadSetTagOutputSchema,
+    }),
+  ).tagId;
+}

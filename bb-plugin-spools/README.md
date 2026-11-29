@@ -204,7 +204,7 @@ bb plugin install path:$PWD --yes
 | Where | What |
 | --- | --- |
 | **Sidebar thread list** | Grouped, folded threads with a filter; status chips (All · Needs you · Failed · Working · Unread, with counts) wrap onto a second row on narrow lists instead of hiding labels. |
-| **Rows and the ⋯ menu** | Every row keeps a stock ⋯ next to the details chevron at the main line's right edge (fixed, never wrapped); spool cards carry theirs left of "Spool (N)". ⋯, right-click and touch press-and-hold all open one context menu: Open in split, Pin, read, Rename…, Archive, Delete… (top block), Move to section, Spools filing, then Copy link. The menu clamps into the viewport — it shifts upward first, and scrolls only when the whole menu still cannot fit. |
+| **Rows and the ⋯ menu** | Every row keeps a stock ⋯ next to the details chevron at the main line's right edge (fixed, never wrapped); spool cards carry theirs left of "Spool (N)". ⋯, right-click and touch press-and-hold all open one context menu: Open in split, Pin, read, Rename…, Archive, Delete… (top block), Move to section, Spools filing, the Tag block (Thread Tags live: pick to add, switch to edit, Remove tag to clear), then Copy link. The menu clamps into the viewport — it shifts upward first, and scrolls only when the whole menu still cannot fit. |
 | **View menu (⋯ in the header)** | Smart views, density, expand/collapse all folders, and the spool jump. |
 | **Settings → Appearance** | Choose Spools for the sidebar. |
 

@@ -132,8 +132,9 @@ collapsed and expanded, so the outer row never duplicates the panel:
 - **Context menu order** (threads): Open in split · Pin/Unpin · read /
   unread (+ family read) · Rename… · **Archive** · **Delete…** (danger) ·
   a **Move to section** block · a **Spools** block (create, or for members
-  move-to-top / release / throw targets) · Copy link last. Renames still
-  work inline via double-click.
+  move-to-top / release / throw targets) · a **Tag** block (when Thread
+  Tags is live) · Copy link last. Renames still work inline via
+  double-click.
 - The menu clamps into the viewport from its MEASURED height: the top
   shifts upward so the whole menu stays in view; it scrolls internally
   only when even that cannot fit the viewport at all.
@@ -228,8 +229,8 @@ collapsed and expanded, so the outer row never duplicates the panel:
   split, pin, mark read/unread, mark family read (whole tree), rename,
   **archive**, **delete…** (order: right below Rename, in the top block),
   the Move-to-section block, the Spools block (for members: Move to top
-  above Remove from spool), then Copy link. Delete routes the host's
-  confirmation.
+  above Remove from spool), the Tag block (below), then Copy link. Delete
+  routes the host's confirmation.
 
 ## Thread spools
 
@@ -323,14 +324,23 @@ written with or without their `spool_` prefix):
 When VladPolet's `bb-plugin-thread-tags` is installed and enabled, spool
 rows wear the thread's one tag and spool cards roll their members' tags
 up onto the title bar (deduped, attention-first, top four + `+N`); the
-details panel gains a Tag line item. The integration is READ-ONLY —
-assignments stay in Thread Tags' own flows (its row button, its settings
-page, `bb thread-tags`); Spools never sets, creates or deletes tags.
+details panel gains a Tag line item. Assignments can now be managed from
+Spools' thread menu too: a **Tag** block (above Copy link, only when the
+plugin is live AND has tags) lists every configured tag as a swatch item
+— pick one to put it on the thread (add), pick another to switch (edit),
+and the worn tag reads a checkmark with an explicit **Remove tag** item
+clearing the assignment (remove). Writes go through the other plugin's
+`thread_set_tag` RPC; re-picking the worn tag is a no-op, not a toggle.
+Tag DEFINITIONS (create/rename/recolor/delete) stay in Thread Tags' own
+settings page and `bb thread-tags`; Spools never creates or deletes tags.
 
 - The sidebar reads the tag state through `sdk.plugins.callRpc`
   (`state_get`), refreshed on Thread Tags' `tags-changed` realtime
   channel, on bb's `plugins-changed`, and on reconnect; availability is
   the installed-plugin row itself (present, enabled, not disabled/missing/error/incompatible/starting).
+  The menu's `thread_set_tag` writes publish that same channel, so the
+  badges, rollups and the menu's own checkmark follow every write without
+  any extra fetch.
 - Everything degrades quietly when the plugin is missing: no badges, no
   spinner, the one extra failed probe at most.
 - The spool title bar's rollup derives from the members the spool already

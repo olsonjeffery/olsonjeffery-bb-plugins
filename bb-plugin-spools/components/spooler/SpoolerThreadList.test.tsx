@@ -627,6 +627,102 @@ describe("actions", () => {
       .toBe(order.indexOf("item:Create Spool from this Thread") - 1);
     fireEvent.keyDown(document, { key: "Escape" });
   });
+
+  it("the Tag block: add by picking, edit by switching, remove by the explicit item", async () => {
+    const tagState = {
+      tags: [
+        { id: "urgent", label: "\u{1F525}", color: "#ef4444" },
+        { id: "review", label: "\u{1F440}", color: "#f59e0b" },
+      ],
+      assignments: { "tag-worn": "urgent" },
+    };
+    const writes: unknown[] = [];
+    const sdk = {
+      ...sdkFakes(),
+      plugins: {
+        list: async () => ({
+          plugins: [{
+            id: "thread-tags",
+            enabled: true,
+            status: "running",
+            version: "0.1.0",
+          }],
+        }),
+        callRpc: async (args: { method: string; input?: unknown }) => {
+          if (args.method === "state_get") return tagState;
+          if (args.method === "thread_set_tag") {
+            writes.push(args.input);
+            return {
+              tagId: (args.input as { tagId: string | null }).tagId,
+            };
+          }
+          throw new Error(`unexpected ${args.method}`);
+        },
+      },
+    };
+    const slot = renderThreads(
+      [makeThread({ id: "tag-worn" }), makeThread({ id: "tag-bare" })],
+      { sdk },
+    );
+    const moreOf = (threadId: string) =>
+      slot.container.querySelector(
+        `[data-sidebar-thread-id="${threadId}"] [aria-label="More actions"]`,
+      ) as HTMLElement;
+
+    // The worn thread: Tag header, both tags as swatch items, the worn one
+    // checked, and the explicit Remove-tag item — all above Copy link.
+    fireEvent.click(moreOf("tag-worn"));
+    // findBy: the tag state rides its own async availability probe.
+    await screen.findByRole("menuitem", { name: "\u{1F525}" });
+    const order = Array.from(screen.getByRole("menu").children).map((node) => {
+      const el = node as HTMLElement;
+      if (el.classList.contains("spooler-menu-header")) return `header:${el.textContent}`;
+      return `item:${el.textContent}`;
+    });
+    expect(order).toContain("header:Tag");
+    expect(order.indexOf("header:Tag")).toBeLessThan(order.indexOf("item:Copy link"));
+    expect(order).toContain("item:Remove tag");
+    const wornCheck = Array.from(screen.getAllByRole("menuitem")).find(
+      (node) => node.textContent === "\u{1F525}",
+    )!;
+    expect(wornCheck.querySelector(".spooler-menu-check")).not.toBeNull();
+    // Switching the tag (edit) routes through thread_set_tag.
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "\u{1F440}" }),
+    );
+    expect(writes).toEqual([{ threadId: "tag-worn", tagId: "review" }]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // The bare thread offers the same tags, no checkmark, no Remove item.
+    fireEvent.click(moreOf("tag-bare"));
+    expect(screen.queryByRole("menuitem", { name: "Remove tag" })).toBeNull();
+    // Picking adds.
+    fireEvent.click(screen.getByRole("menuitem", { name: "\u{1F525}" }));
+    expect(writes[1]).toEqual({ threadId: "tag-bare", tagId: "urgent" });
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // The explicit item clears (remove).
+    fireEvent.click(moreOf("tag-worn"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove tag" }));
+    expect(writes[2]).toEqual({ threadId: "tag-worn", tagId: null });
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
+
+  it("keeps the Tag block out when the tags plugin is absent", async () => {
+    const slot = renderThreads([makeThread({ id: "no-tags" })], {});
+    fireEvent.click(
+      slot.container.querySelector(
+        '[data-sidebar-thread-id="no-tags"] [aria-label="More actions"]',
+      ) as HTMLElement,
+    );
+    expect(
+      Array.from(screen.getByRole("menu").children).some(
+        (node) => (node as HTMLElement).classList.contains("spooler-menu-header") &&
+          (node as HTMLElement).textContent === "Tag",
+      ),
+    ).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
 });
 
 describe("swipe actions", () => {

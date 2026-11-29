@@ -87,6 +87,7 @@ import { Fold } from "./Fold";
 import { SpoolCard } from "./SpoolCard";
 import {
   rollupThreadTags,
+  setThreadTagOn,
   useThreadTags,
   type RolledUpTag,
 } from "./threadTags";
@@ -485,6 +486,14 @@ export function SpoolerThreadList({
     sdk as unknown as Parameters<typeof useThreadTags>[0],
   );
   const tagFor = threadTags.tagFor;
+  const threadTagsState = threadTags.state;
+  const tagSdk = sdk as unknown as Parameters<typeof setThreadTagOn>[0];
+  // The tag state the menu reads: only when the other plugin is live AND
+  // has at least one tag to offer — otherwise the block stays out entirely.
+  const tagMenuState = useMemo(() => {
+    const state = threadTags.state;
+    return state !== null && state.tags.length > 0 ? state : null;
+  }, [threadTags.state]);
   // Spools that first appear after the initial mount start collapsed, so a
   // newly created or newly-joined spool doesn't blast the whole member list
   // open. The first observation only records ids: pre-existing spools keep
@@ -1587,10 +1596,56 @@ export function SpoolerThreadList({
           icon: "Layers",
         }),
       ),
+      // Thread Tags (when live): the thread's ONE tag. Picking a tag puts it
+      // on the thread (the worn one reads its checkmark; picking it again is
+      // a no-op), and "Remove tag" clears the assignment. Tag definitions
+      // themselves stay in the other plugin's settings — this block only
+      // moves the assignment.
+      ...(tagMenuState
+        ? [
+            {
+              kind: "separator" as const,
+            },
+            {
+              kind: "header" as const,
+              label: "Tag",
+            },
+            ...tagMenuState.tags.map(
+              (tag): SpoolerMenuItem => ({
+                kind: "item" as const,
+                id: `tag:${tag.id}`,
+                label: tag.label,
+                swatch: tag.color,
+                checked: tagMenuState.assignments[menuThread.id] === tag.id,
+              }),
+            ),
+            ...(tagMenuState.assignments[menuThread.id] !== undefined &&
+            tagMenuState.tags.some(
+              (tag) => tag.id === tagMenuState.assignments[menuThread.id],
+            )
+              ? [
+                  {
+                    kind: "item" as const,
+                    id: "tag-clear",
+                    label: "Remove tag",
+                    icon: "X",
+                  },
+                ]
+              : []),
+          ]
+        : []),
       { kind: "item", id: "copy-link", label: "Copy link", icon: "Copy" },
     ];
     return items;
-  }, [menuThread, sections, childrenOf, spoolById, spoolIdByThreadId, spoolThrowTargetIds]);
+  }, [
+    menuThread,
+    sections,
+    childrenOf,
+    spoolById,
+    spoolIdByThreadId,
+    spoolThrowTargetIds,
+    tagMenuState,
+  ]);
 
   const handleMenuSelect = useCallback(
     async (id: string) => {
@@ -1637,12 +1692,34 @@ export function SpoolerThreadList({
             threadId: thread.id,
             sectionId: id.slice("section:".length),
           });
+        } else if (id.startsWith("tag:")) {
+          const tagId = id.slice("tag:".length);
+          // The worn tag re-picked: a no-op, not a toggle-off — removal has
+          // its own explicit item.
+          if ((threadTagsState?.assignments[thread.id] ?? null) === tagId) return;
+          await setThreadTagOn(tagSdk, thread.id, tagId);
+          const label =
+            threadTagsState?.tags.find((tag) => tag.id === tagId)?.label ??
+            "Tag";
+          toast.success(`Tagged: ${label}`);
+        } else if (id === "tag-clear") {
+          await setThreadTagOn(tagSdk, thread.id, null);
+          toast.success("Tag removed");
         }
       } catch (cause) {
         toast.error(problem(cause));
       }
     },
-    [menuThread, actions, sdk, onNavigate, markFamilyRead, spoolStore],
+    [
+      menuThread,
+      actions,
+      sdk,
+      onNavigate,
+      markFamilyRead,
+      spoolStore,
+      tagSdk,
+      threadTagsState,
+    ],
   );
 
   const commitRename = useCallback(

@@ -10,6 +10,7 @@ import {
   threadTagsHealthOf,
   tagForThread,
   rollupThreadTags,
+  setThreadTagOn,
   stateSchema,
   type RollupThread,
 } from "./threadTags";
@@ -167,4 +168,39 @@ describe("plugin health readout", () => {
   function healthAvailable(health: Parameters<typeof threadTagsHealthDetail>[0]): boolean {
     return health.available;
   }
+});
+
+describe("setThreadTagOn", () => {
+  it("routes the assignment through the other plugin's thread_set_tag RPC", async () => {
+    const calls: { pluginId: string; method: string; input: unknown }[] = [];
+    const sdk = {
+      plugins: {
+        list: async () => ({ plugins: [] }),
+        callRpc: async (args: { pluginId: string; method: string; input?: unknown }) => {
+          calls.push({
+            pluginId: args.pluginId,
+            method: args.method,
+            input: args.input,
+          });
+          return { tagId: (args.input as { tagId: string | null }).tagId };
+        },
+      },
+    };
+    // Add.
+    await expect(setThreadTagOn(sdk, "t1", "review")).resolves.toBe("review");
+    // Edit (switch) and remove (null) share the one write path.
+    await expect(setThreadTagOn(sdk, "t1", "urgent")).resolves.toBe("urgent");
+    await expect(setThreadTagOn(sdk, "t1", null)).resolves.toBeNull();
+    expect(calls.map((call) => call.method)).toEqual([
+      "thread_set_tag",
+      "thread_set_tag",
+      "thread_set_tag",
+    ]);
+    expect(calls.every((call) => call.pluginId === THREAD_TAGS_PLUGIN_ID)).toBe(true);
+    expect(calls.map((call) => call.input)).toEqual([
+      { threadId: "t1", tagId: "review" },
+      { threadId: "t1", tagId: "urgent" },
+      { threadId: "t1", tagId: null },
+    ]);
+  });
 });

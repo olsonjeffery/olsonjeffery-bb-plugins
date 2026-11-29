@@ -4,6 +4,21 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.15.0 — 2026-11-16
+
+### Added
+- **Tag management on the thread menu.** With Thread Tags installed and
+  enabled, the thread context menu gains a **Tag** block (between the
+  Spools block and Copy link): every configured tag as a color-swatch
+  item — pick one to put it on the thread, pick another to switch, and
+  the worn tag reads a checkmark alongside an explicit **Remove tag**
+  item that clears the assignment. Re-picking the worn tag is a no-op.
+  Writes ride the other plugin's `thread_set_tag` RPC and publish its
+  `tags-changed` channel, so badges, spool-card rollups and the menu's
+  own checkmark refresh on the signal. Tag definitions (create, rename,
+  recolor, delete) remain Thread Tags' territory. The block stays out
+  entirely when the plugin is absent or has no tags.
+
 ## 0.14.1 — 2026-11-16
 
 ### Changed
