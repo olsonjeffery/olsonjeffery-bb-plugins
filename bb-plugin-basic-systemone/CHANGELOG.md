@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0 — 2026-11-29
+
+The Decision Model Query Library (DMQL): templated questions you author,
+fill, and run — in a UI, from the CLI, and over RPC.
+
+- **Question Library UI** (the plugin's first frontend): a rail panel with
+  the entry list (search + kind filter) and a three-tab entry editor —
+  the DMQ Builder (kind-aware structured editors + raw JSON mode + live gap
+  list), State & Instruction (text blobs + Docs vault documents resolved
+  fresh at every run), and the Run experiment (standardized
+  fill-in-the-gaps panel, runtime state/instruction appends, echoed request
+  + response JSON).
+- **`${gap}` templating**: any `${name}` token in a question is a template
+  gap; runs refuse unfilled gaps and unknown fills, so executed requests are
+  always fully concrete.
+- **Ephemeral runs, opt-in keeping**: nothing is persisted unless "Keep
+  run" is clicked in the UI; kept runs are listed, exported, and deleted per
+  entry.
+- **`bb systemone dmql`**: `list`, `show`, `set` (-f), `delete`, `preview`
+  (dry-run request), and `run` (`--fill name=value`, `--state-text/--state-file`,
+  `--instruction`, `--timeout`); CRUD works while SystemOne is disabled.
+- **RPC**: `dmqlList/Get/Set/Delete`, `dmqlRun`, `dmqlRunsList/RunKeep/
+  RunDelete`, and `dmqlDocsList` (a Docs plugin proxy for state-source
+  pickers) join the contract for downstream plugins.
+- Entries are stored as one rich JSON blob per unique name in plugin KV.
+
 ## 0.1.0 — 2026-11-17
 
 Initial release: the SystemOne Decision Model foundation, headless.

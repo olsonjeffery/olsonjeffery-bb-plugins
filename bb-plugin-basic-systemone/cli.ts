@@ -8,6 +8,40 @@
 
 import { PluginCliError, cliCommand, defineCli, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { DECISION_PROVIDER_PROFILES, providerProfile, type DecisionProviderProfile } from "./providers.js";
+import { findDmqlGaps } from "./dmql.js";
+import type {
+  DmqlEntry,
+  DmqlEntryInput,
+  DmqlEntrySummary,
+  DmqlRunResult,
+} from "./dmql.js";
+
+/** The DMQL library slice the `dmql` commands call; handlers live server-side. */
+export interface DmqlCliDeps {
+  dmqlList(): Promise<DmqlEntrySummary[]>;
+  dmqlGet(uniqueName: string): Promise<DmqlEntry | null>;
+  dmqlSet(input: DmqlEntryInput): Promise<DmqlEntry>;
+  dmqlDelete(uniqueName: string): Promise<boolean>;
+  /** Build + execute one entry; throws DmError on gate/gap/HTTP failures. */
+  dmqlRun(
+    uniqueName: string,
+    input: {
+      fills?: Record<string, string>;
+      runtimeState?: string;
+      runtimeInstruction?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<DmqlRunResult>;
+  /** Build one entry's request WITHOUT executing; same inputs as dmqlRun. */
+  dmqlPreview(
+    uniqueName: string,
+    input: {
+      fills?: Record<string, string>;
+      runtimeState?: string;
+      runtimeInstruction?: string;
+    },
+  ): Promise<JsonObject>;
+}
 import {
   DECISION_MODELS_PATH,
   SYSTEMONE_REQUEST_PATH,
@@ -55,6 +89,8 @@ export interface SystemoneCliDeps {
   readPayloadFile(ctx: PluginCliContext, path: string): Promise<string>;
   /** Injectable fetch for tests; defaults to the global. */
   fetchImpl?: typeof fetch;
+  /** The DMQL library; omitted only in tests that do not exercise `dmql`. */
+  dmql?: DmqlCliDeps;
 }
 
 const DECISION_PROVIDER_IDS: ReadonlySet<string> = new Set(
@@ -627,6 +663,343 @@ export function buildSystemoneCli(deps: SystemoneCliDeps) {
           return { exitCode: 0, stdout: body + "\n" };
         },
       }),
+
+      // ---- DMQL: the Decision Model Query Library ------------------------
+
+      "dmql list": cliCommand({
+        summary: "List the DMQL template-question entries (the Decision Model Query Library)",
+        options: {
+          json: { type: "boolean", description: "Emit machine-readable JSON" },
+          kind: {
+            type: "enum",
+            values: ["noul", "choice", "score"],
+            description: "Only entries of this question kind",
+          },
+        },
+        async run(input) {
+          const dmql = requireDmql(deps);
+          const entries = (await dmql.dmqlList()).filter(
+            (entry) => input.options.kind === undefined || entry.kind === input.options.kind,
+          );
+          if (input.options.json) {
+            return { exitCode: 0, stdout: JSON.stringify({ entries }) + "\n" };
+          }
+          if (entries.length === 0) {
+            return {
+              exitCode: 0,
+              stdout:
+                "The Decision Model Query Library is empty.\nCreate an entry with `bb systemone dmql set <name> -f <entry.json>`, " +
+                "or in BB's Question Library UI.\n",
+            };
+          }
+          const pad = (value: string, width: number) => value.padEnd(width, " ");
+          const nameWidth = Math.max(...entries.map((entry) => entry.uniqueName.length), "Name".length);
+          const lines = [
+            pad("Name", nameWidth) + "  Kind    Gaps  Sources  Instruction",
+            ...entries.map((entry) =>
+              pad(entry.uniqueName, nameWidth) +
+              `  ${pad(entry.kind, 7)} ${String(entry.gapNames.length).padStart(4)}  ${String(entry.stateSourceCount).padStart(7)}  ${entry.instruction}`,
+            ),
+            "",
+            "Run one: bb systemone dmql run <name> [--fill gap=value …]   Preview the request: dmql preview",
+          ];
+          return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+        },
+      }),
+
+      "dmql show": cliCommand({
+        summary: "Print one DMQL entry's full JSON blob — the round-trip form for `dmql set`",
+        positionals: [
+          { name: "uniqueName", description: "The entry's unique name (see `dmql list`)", required: true },
+        ],
+        options: {
+          json: { type: "boolean", description: "Emit as one line of JSON (default: pretty-printed)" },
+        },
+        async run(input) {
+          const dmql = requireDmql(deps);
+          const entry = await dmql.dmqlGet(input.positionals.uniqueName);
+          if (entry === null) throw unknownEntryError(input.positionals.uniqueName);
+          const body = input.options.json
+            ? JSON.stringify(entry)
+            : JSON.stringify(entry, null, 2);
+          return { exitCode: 0, stdout: body + "\n" };
+        },
+      }),
+
+      "dmql set": cliCommand({
+        summary: "Create or overwrite one DMQL entry from its JSON blob",
+        description:
+          "The payload is one JSON object: { kind, question, stateSources, instruction }. " +
+          "`question` is the SystemOne question body WITHOUT state and instructions fields; " +
+          "any ${name} token inside it is a template gap the run must fill. " +
+          "The unique name comes from the positional and must match the payload's, when it has one.",
+        positionals: [
+          { name: "uniqueName", description: "The entry's unique name (the key for get/set/run)", required: true },
+          {
+            name: "payload",
+            description: "The entry JSON object; omit it and pass --file <path>",
+            required: false,
+          },
+        ],
+        options: {
+          file: {
+            type: "string",
+            short: "f",
+            placeholder: "path",
+            description: "Load the entry blob from this JSON file on the invoking thread's host",
+          },
+          json: { type: "boolean", description: "Emit the stored entry as one line of JSON" },
+        },
+        async run(input, ctx) {
+          const dmql = requireDmql(deps);
+          const payloadArg = input.positionals.payload;
+          const fileArg = input.options.file;
+          if (payloadArg !== undefined && fileArg !== undefined) {
+            throw new PluginCliError(
+              "Give the entry blob either as the JSON argument or with --file, not both.",
+              { code: "invalid_value" },
+            );
+          }
+          let raw: string;
+          if (fileArg !== undefined) {
+            raw = await deps.readPayloadFile(ctx, fileArg);
+          } else if (payloadArg !== undefined && payloadArg.trim() !== "-") {
+            raw = payloadArg;
+          } else {
+            throw new PluginCliError(
+              "No entry blob given. Pass the entry JSON as the argument, or load one with --file <path>.",
+              { code: "missing_required", hint: "`dmql show <name>` prints the round-trip form." },
+            );
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw);
+          } catch (cause) {
+            throw new PluginCliError(
+              `The entry blob is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+              { code: "invalid_value" },
+            );
+          }
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new PluginCliError("The entry blob must be one JSON object.", { code: "invalid_value" });
+          }
+          const payload = parsed as Record<string, unknown>;
+          if (
+            payload["uniqueName"] !== undefined &&
+            payload["uniqueName"] !== input.positionals.uniqueName
+          ) {
+            throw new PluginCliError(
+              `The payload's uniqueName (${JSON.stringify(String(payload["uniqueName"]))}) must match the positional ` +
+                `(${JSON.stringify(input.positionals.uniqueName)}).`,
+              { code: "invalid_value" },
+            );
+          }
+          const entry = await dmql.dmqlSet({
+            uniqueName: input.positionals.uniqueName,
+            kind: String(payload["kind"] ?? ""),
+            question: payload["question"],
+            stateSources: payload["stateSources"],
+            instruction: String(payload["instruction"] ?? ""),
+          });
+          if (input.options.json) {
+            return { exitCode: 0, stdout: JSON.stringify(entry) + "\n" };
+          }
+          const gaps = findDmqlGaps(entry.question);
+          return {
+            exitCode: 0,
+            stdout:
+              `Stored DMQL entry "${entry.uniqueName}" (${entry.kind}).\n` +
+              (gaps.length > 0
+                ? `Template gaps: ${gaps.map((name) => `\${${name}}`).join(", ")} — fill them at run time.\n`
+                : "No template gaps; the question runs as stored.\n"),
+          };
+        },
+      }),
+
+      "dmql delete": cliCommand({
+        summary: "Delete one DMQL entry (its kept runs go with it)",
+        positionals: [
+          { name: "uniqueName", description: "The entry's unique name", required: true },
+        ],
+        options: {
+          json: { type: "boolean", description: "Emit machine-readable JSON" },
+        },
+        async run(input) {
+          const dmql = requireDmql(deps);
+          const deleted = await dmql.dmqlDelete(input.positionals.uniqueName);
+          if (input.options.json) {
+            return { exitCode: 0, stdout: JSON.stringify({ deleted }) + "\n" };
+          }
+          if (!deleted) throw unknownEntryError(input.positionals.uniqueName);
+          return { exitCode: 0, stdout: `Deleted DMQL entry "${input.positionals.uniqueName}".\n` };
+        },
+      }),
+
+      "dmql preview": cliCommand({
+        summary: "Build one entry's SystemOne request and print it WITHOUT executing",
+        description:
+          "Dry-run legibility: shows the exact request (filled gaps, concatenated state, " +
+          "instructions) that `dmql run` would POST. Docs state sources resolve too.",
+        positionals: [
+          { name: "uniqueName", description: "The entry's unique name", required: true },
+        ],
+        options: DMQL_RUN_OPTIONS,
+        async run(input, ctx) {
+          const dmql = requireDmql(deps);
+          const { fills, runtimeState, runtimeInstruction } = await dmqlRunInputs(deps, input, ctx);
+          const request = await dmql.dmqlPreview(input.positionals.uniqueName, {
+            fills,
+            runtimeState,
+            runtimeInstruction,
+          });
+          const body = input.options.json
+            ? JSON.stringify(request)
+            : JSON.stringify(request, null, 2);
+          return { exitCode: 0, stdout: body + "\n" };
+        },
+      }),
+
+      "dmql run": cliCommand({
+        summary: "Fill + execute one DMQL entry; echoes the decision response JSON to stdout",
+        description:
+          "Fills the entry's template gaps, appends runtime state and instruction text, " +
+          "then posts through the designated decision model. The response JSON is echoed " +
+          "whole on stdout for capture. Nothing is persisted unless you keep the run in the UI.",
+        positionals: [
+          { name: "uniqueName", description: "The entry's unique name", required: true },
+        ],
+        options: DMQL_RUN_OPTIONS,
+        async run(input, ctx) {
+          const dmql = requireDmql(deps);
+          const { fills, runtimeState, runtimeInstruction, timeout } =
+            await dmqlRunInputs(deps, input, ctx);
+          const result = await dmql.dmqlRun(input.positionals.uniqueName, {
+            fills,
+            runtimeState,
+            runtimeInstruction,
+            timeoutMs: timeout,
+          });
+          const body = input.options.json
+            ? JSON.stringify(result.response)
+            : JSON.stringify(result.response, null, 2);
+          return { exitCode: 0, stdout: body + "\n" };
+        },
+      }),
     },
   });
+}
+
+const DMQL_RUN_OPTIONS = {
+  fill: {
+    type: "string",
+    repeatable: true,
+    placeholder: "name=value",
+    description: "One template gap's value; repeat once per gap (e.g. --fill topic=pricing)",
+  },
+  "state-text": {
+    type: "string",
+    placeholder: "text",
+    description: "Extra state content appended after the entry's pre-packed sources",
+  },
+  "state-file": {
+    type: "string",
+    placeholder: "path",
+    description: "Extra state content read from this file on the invoking thread's host",
+  },
+  instruction: {
+    type: "string",
+    placeholder: "text",
+    description: "Extra instruction text appended after the entry's label",
+  },
+  timeout: {
+    type: "duration",
+    defaultUnit: "s",
+    default: DEFAULT_QUESTION_TIMEOUT_MS,
+    min: 1_000,
+    max: 600_000,
+    description: "How long to wait for the decision response",
+  },
+  json: {
+    type: "boolean",
+    description: "Emit as one line of JSON (default: pretty-printed)",
+  },
+} as const;
+
+function requireDmql(deps: SystemoneCliDeps): DmqlCliDeps {
+  if (deps.dmql === undefined) {
+    throw new PluginCliError("The DMQL library is not wired into this CLI context.", {
+      code: "dmql_unavailable",
+    });
+  }
+  return deps.dmql;
+}
+
+function unknownEntryError(uniqueName: string): PluginCliError {
+  return new PluginCliError(`No DMQL entry named "${uniqueName}".`, {
+    code: "dmql_unknown",
+    hint: "List the entries with `bb systemone dmql list`.",
+  });
+}
+
+function parseFills(values: readonly string[] | undefined): Record<string, string> | undefined {
+  if (values === undefined || values.length === 0) return undefined;
+  const fills: Record<string, string> = {};
+  for (const value of values) {
+    const eq = value.indexOf("=");
+    if (eq <= 0) {
+      throw new PluginCliError(`--fill expects name=value, got ${JSON.stringify(value)}.`, {
+        code: "invalid_value",
+        hint: "Repeat --fill once per template gap, e.g. --fill topic=pricing --fill audience=enterprise.",
+      });
+    }
+    const name = value.slice(0, eq).trim();
+    if (name === "") {
+      throw new PluginCliError(`--fill needs a gap name before "=": ${JSON.stringify(value)}.`, {
+        code: "invalid_value",
+      });
+    }
+    fills[name] = value.slice(eq + 1);
+  }
+  return fills;
+}
+
+interface DmqlRunCliInputs {
+  fills: Record<string, string> | undefined;
+  runtimeState: string | undefined;
+  runtimeInstruction: string | undefined;
+  timeout?: number;
+}
+
+/** Shared input assembly for `dmql run` and `dmql preview`. */
+async function dmqlRunInputs(
+  deps: SystemoneCliDeps,
+  input: {
+    options: {
+      fill?: string[];
+      "state-text"?: string;
+      "state-file"?: string;
+      instruction?: string;
+      timeout?: number;
+    };
+  },
+  ctx: PluginCliContext,
+): Promise<DmqlRunCliInputs> {
+  if (input.options["state-text"] !== undefined && input.options["state-file"] !== undefined) {
+    throw new PluginCliError(
+      "Give runtime state either as --state-text or --state-file, not both.",
+      { code: "invalid_value" },
+    );
+  }
+  let runtimeState = input.options["state-text"];
+  const stateFile = input.options["state-file"];
+  if (stateFile !== undefined) {
+    const content = await deps.readPayloadFile(ctx, stateFile);
+    runtimeState = content;
+  }
+  return {
+    fills: parseFills(input.options.fill),
+    runtimeState,
+    runtimeInstruction: input.options.instruction,
+    timeout: input.options.timeout,
+  };
 }

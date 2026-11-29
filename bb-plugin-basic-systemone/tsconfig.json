@@ -4,12 +4,20 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "lib": [
-      "ES2022"
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
     ],
     "types": [
       "node"
     ],
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
     "noEmit": true,
     "skipLibCheck": true
   },
@@ -17,8 +25,16 @@
     "server.ts",
     "dm.ts",
     "dm.test.ts",
+    "dmql.ts",
+    "dmql.test.ts",
+    "cli-dmql.test.ts",
     "providers.ts",
     "contract.ts",
-    "cli.ts"
+    "cli.ts",
+    "dmql-ui.ts",
+    "app.tsx",
+    "app.css",
+    "lib",
+    "components"
   ]
 }
