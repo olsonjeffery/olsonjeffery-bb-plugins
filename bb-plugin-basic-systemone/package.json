@@ -16,11 +16,11 @@
     "app": "./app.tsx"
   },
   "dependencies": {
-    "zod": "^4.6.5"
+    "zod": "^4.6.5",
+    "@radix-ui/react-slot": "^1.2.3"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.132",
-    "@radix-ui/react-slot": "^1.2.3",
+    "@get-bb/plugin-sdk": "0.6.157",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

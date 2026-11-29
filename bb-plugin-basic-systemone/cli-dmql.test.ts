@@ -56,7 +56,7 @@ async function runCli(
 describe("dmql CLI commands", () => {
   it("registers every dmql command in the spec", () => {
     const { spec } = makeCli();
-    const names = spec.commands.map((command) => command.name);
+    const names = (spec.commands ?? []).map((command) => command.name);
     for (const name of ["dmql-list", "dmql-show", "dmql-set", "dmql-delete", "dmql-preview", "dmql-run"]) {
       expect(names).toContain(name);
     }
@@ -73,7 +73,7 @@ describe("dmql CLI commands", () => {
     expect((await store.get("tone"))!.createdAt).toBeTruthy();
 
     const list = await runCli(spec, ["dmql", "list", "--json"]);
-    const rows = JSON.parse(list.stdout).entries;
+    const rows = JSON.parse(list.stdout!).entries;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       uniqueName: "tone",
@@ -83,7 +83,7 @@ describe("dmql CLI commands", () => {
     });
 
     const shown = await runCli(spec, ["dmql", "show", "tone"]);
-    expect(JSON.parse(shown.stdout)).toMatchObject({
+    expect(JSON.parse(shown.stdout!)).toMatchObject({
       uniqueName: "tone",
       instruction: "classify tone",
     });
