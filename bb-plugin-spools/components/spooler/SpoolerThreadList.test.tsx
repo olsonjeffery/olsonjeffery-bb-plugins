@@ -1508,18 +1508,22 @@ describe("folded row work", () => {
     const gestures = (spy: typeof added, row: HTMLElement) => spy.mock.calls.filter(([type], index) =>
       (type === "wheel" || type === "touchmove" || type === "click") && spy.mock.contexts[index] === row,
     );
+    const childFetches = () => fetch.mock.calls.filter(
+      (call) => (call as unknown as [{ threadId: string }])[0]?.threadId === childId,
+    ).length;
+    // The fold's own rows never fetch. A VISIBLE neighbor (the family
+    // parent) pays for its own sub-head model; the hidden child does not.
     expect(childRow()).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(childFetches()).toBe(0);
     fireEvent.focus(window);
-    expect(fetch).not.toHaveBeenCalled();
+    expect(childFetches()).toBe(0);
     const toggle = (expand: boolean) => fireEvent.click(screen.getByRole("button", {
       name: fold === "family" ? expand ? "Expand replies" : "Collapse replies" : /Today,/,
     }));
     toggle(true);
     const child = childRow()!;
-    // The execution fetch waits for the row's own details chevron.
-    fireEvent.click(child.querySelector(".spooler-row-toggle")!);
-    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    // A revealed row fetches at once: the model name rides the sub-head.
+    await waitFor(() => expect(childFetches()).toBeGreaterThan(0));
     expect(fetch).toHaveBeenCalledWith({ threadId: childId });
     expect(gestures(added, child)).toHaveLength(3);
     // Folding stops gestures at once, and drops the row once it has animated.
@@ -1528,20 +1532,21 @@ describe("folded row work", () => {
     expect(child.closest('[aria-hidden="true"]')).not.toBeNull();
     await waitFor(() => expect(childRow()).toBeNull());
     toggle(true);
-    // A fold is a pause: the resumed row starts with its details closed
-    // (no auto-fetch), then the chevron re-opens them and the panel asks
-    // for the execution options again.
+    // A fold is a pause: the resumed row paints from cache (same activity
+    // version), so the reopen costs nothing — details chevron included.
     expect(childRow()).not.toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    const afterReopen = childFetches();
     fireEvent.click(childRow()!.querySelector(".spooler-row-toggle")!);
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(childFetches()).toBe(afterReopen);
     toggle(false);
     await waitFor(() => expect(childRow()).toBeNull());
     toggle(true);
     // Remounting with a closed panel costs nothing.
-    const atResubscribe = fetch.mock.calls.length;
     expect(childRow()).not.toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(atResubscribe);
+    expect(childFetches()).toBe(afterReopen);
+    // A focus tick revalidates the cached reads.
+    fireEvent.focus(window);
+    await waitFor(() => expect(childFetches()).toBe(afterReopen + 1));
   });
 
   it("resumes a folded row when filtering reveals it, without changing saved folds", async () => {
@@ -1553,16 +1558,14 @@ describe("folded row work", () => {
     })], { activeThreadId: "filter-reveals-live", sdk: { ...sdkFakes(), threads: { defaultExecutionOptions: fetch } } });
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "needle" } });
-    // The revealed row still waits for its own chevron before fetching.
-    fireEvent.click(
-      slot.container.querySelector('[data-sidebar-thread-id="filter-reveals-live"]')!
-        .closest(".spooler-row")!.querySelector(".spooler-row-toggle")!,
-    );
+    // The revealed row fetches at once: the model name rides the sub-head.
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     expect(slot.container.querySelector('[data-sidebar-thread-id="filter-reveals-live"]')!
       .closest('[aria-hidden="true"]')).toBeNull();
     expect(localStorage.getItem(key)).toBe(JSON.stringify(["time:today"]));
     fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    // Clearing the filter re-applies the saved fold: the row suspends again,
+    // so a focus tick revalidates nothing behind it.
     fireEvent.focus(window);
     expect(fetch).toHaveBeenCalledOnce();
   });

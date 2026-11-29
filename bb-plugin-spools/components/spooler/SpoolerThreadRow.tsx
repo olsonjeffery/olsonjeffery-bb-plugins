@@ -477,15 +477,19 @@ function SpoolerThreadRowImpl({
     };
   }, []);
 
-  // Model + effort live in the details and resolve for ANY thread — the
-  // options endpoint answers with the thread's defaults, so idle rows show
-  // them too. The fetch is gated to the OPEN row's details: nothing pays for
-  // the request while the panel is closed.
+  const minimal = summaryMode === "minimal";
+
+  // Model + effort live in the details and the model name rides the sub-head
+  // between the provider and the time — the options endpoint answers with
+  // the thread's defaults, so idle rows show them too. The fetch runs for
+  // every visible row (minimal summaries skip it unless their own details
+  // are open, since they never paint the name) and rides the shared cache:
+  // folded or filtered-out rows suspend, and a focus tick revalidates.
   const execution = useThreadExecution(
     thread.id,
     sdk,
     modelEpoch,
-    detailsOpen,
+    !minimal || detailsOpen,
     thread.latestAttentionAt,
     isVisible,
   );
@@ -493,7 +497,7 @@ function SpoolerThreadRowImpl({
     thread.providerId,
     execution?.model ?? null,
     sdk,
-    detailsOpen,
+    isVisible,
   );
 
   // Seed the input when editing starts only: an auto-generated title arriving
@@ -623,7 +627,6 @@ function SpoolerThreadRowImpl({
     !hasUnsubmittedDraft &&
     !rowStatus &&
     !prNeedsAttention;
-  const minimal = summaryMode === "minimal";
 
   const branch = thread.environment?.branchName ?? null;
   const hostName = thread.host?.name ?? null;
@@ -705,7 +708,7 @@ function SpoolerThreadRowImpl({
       thread.titleFallback && thread.titleFallback !== thread.displayTitle
         ? thread.titleFallback
         : null,
-    model: detailsOpen ? (execution === undefined ? null : modelName) : null,
+    model: execution === undefined ? null : modelName,
     thinking,
     hostName: detailHostName,
     branch,
@@ -902,8 +905,8 @@ function SpoolerThreadRowImpl({
     </span>
   );
 
-  // The sub-head: status word/pill (tone) · provider · short time on the
-  // left; the folded-family rollup, the pull request chip and the project —
+  // The sub-head: status word/pill (tone) · provider · model · short time on
+  // the left; the folded-family rollup, the pull request chip and the project —
   // RIGHT-justified — on the right. Project truncates first; the same
   // geometry serves the collapsed and the expanded box, so the outer row
   // never duplicates or jams next to the panel.
@@ -937,6 +940,20 @@ function SpoolerThreadRowImpl({
           >
             {providerName}
           </span>
+        ) : null}
+        {!minimal && modelName ? (
+          <>
+            <span key="model-sep" className="spooler-row-meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span
+              key="model"
+              className="spooler-row-sub-model"
+              title={execution?.model ?? undefined}
+            >
+              {modelName}
+            </span>
+          </>
         ) : null}
         {!minimal ? (
           <span className="spooler-row-meta-sep" aria-hidden="true">

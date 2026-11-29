@@ -19,8 +19,8 @@ A thread list you can read at a glance, for BB.
   summary tells you how many are hidden, how many are unseen, and the loudest
   state inside.
 - **Details on demand.** Every thread box is its own details header —
-  provider icon · status glyph · title over provider name · time, with the
-  pull-request chip and the project right-justified — and the chevron
+  provider icon · status glyph · title over provider name · model name ·
+  time, with the pull-request chip and the project right-justified — and the chevron
   appends the rest flush beneath its tube: goal at small type in three
   clamped lines, model · effort, branch with copy, pull request, replies,
   the thread's tag and its full last-activity time, and a context meter

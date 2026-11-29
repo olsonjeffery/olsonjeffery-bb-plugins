@@ -116,7 +116,7 @@ state inside.
 
 Every thread box reads as its own details header: provider icon · lead
 status glyph · title on the main line, and a sub-head of status word ·
-provider name · time on the left with the pull-request chip and the
+provider name · model name · time on the left with the pull-request chip and the
 project RIGHT-justified on the right. The chevron at the box's upper-right
 appends the details flush beneath that header — a hairline separator, then
 the goal (three small-type lines), model · effort, branch, pull request,

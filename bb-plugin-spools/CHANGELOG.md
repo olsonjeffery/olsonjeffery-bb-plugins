@@ -4,6 +4,18 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.14.0 — 2026-11-16
+
+### Added
+- **The model name rides the sub-head.** Every thread's summary line now
+  reads status · provider · **model** · time: the model's display name
+  only — no provider prefix, no effort level — with the raw model id as
+  the tooltip, and it truncates first. The details panel keeps its
+  "Model · effort" row unchanged. The execution-options fetch now serves
+  every visible row through the same stale-while-revalidate cache
+  (folded/hidden rows suspend; minimal summaries skip it unless their own
+  details are open; a focus tick revalidates).
+
 ## 0.13.5 — 2026-11-16
 
 ### Fixed

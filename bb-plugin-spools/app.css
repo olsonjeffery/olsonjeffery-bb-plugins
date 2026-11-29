@@ -1447,6 +1447,19 @@ a.spooler-row-main:hover {
   white-space: nowrap;
 }
 
+/* The model name (no provider, no effort): the sub-head's newest slot,
+   between the provider and the short time. It truncates first — before the
+   time and the right-justified chrome — and its tooltip carries the raw
+   model id the display name stands in for. */
+.spooler-row-sub-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
 .spooler-row-sub-push {
   flex: 1 1 0;
   min-width: 12px;

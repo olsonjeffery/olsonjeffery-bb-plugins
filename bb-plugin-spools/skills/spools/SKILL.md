@@ -95,7 +95,9 @@ collapsed and expanded, so the outer row never duplicates the panel:
   right edge: the **permanent ⋯** and the **details chevron**.
 - **Sub-head**: left — the status word or pill (canonical "Working[ ·
   kind]" in success text; "Needs you" / "Queued" amber pills; "Failed"
-  red; done shows none), the **provider name**, and the **short time**
+  red; done shows none), the **provider name**, the **model name** (display
+  name only — no provider prefix, no effort level; the raw model id is the
+  tooltip; truncates first), and the **short time**
   ("now", "12m", "2h" — the full relative text is the tooltip and still
   re-renders on the minute tick); right — the folded-family rollup ("N
   replies · ● loudest"), the **pull-request chip** (`#N` in its tone;
@@ -109,8 +111,9 @@ collapsed and expanded, so the outer row never duplicates the panel:
   sub-head without the details panel: ***Show more information*** (the
   default) keeps every slot above, including the tag badge and the
   away-host chip; ***Show minimal*** keeps the status glyph + word/pill,
-  the short time, and the tag badge only — the provider name, PR chip,
-  replies-rollup TEXT and the project chip yield the line to the title,
+  the short time, and the tag badge only — the provider name, the model
+  name, the PR chip, replies-rollup TEXT and the project chip yield the
+  line to the title,
   the attention family rollup (failed / needs-you) still shows, and
   quiet rows fold to title + time.
 
@@ -154,8 +157,10 @@ collapsed and expanded, so the outer row never duplicates the panel:
   squeezed into a two-tone side strip). The row root gains
   `spooler-row-open` when a panel is out.
 - **Fetches**: context usage lazily per row from the single cache; the
-  execution options fire only while a panel is open, so idle lists never
-  pay for the model catalog.
+  execution options fire for every visible row — the sub-head carries the
+  model name now — riding the shared stale-while-revalidate cache
+  (folded/hidden rows suspend, minimal summaries skip the fetch unless
+  their own details are open, and a focus tick revalidates).
 - The on-hover peek card is RETIRED (component and setting gone; hovering
   rows paints nothing but the hover tube).
 

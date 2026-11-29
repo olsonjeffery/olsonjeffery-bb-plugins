@@ -34,12 +34,14 @@ const tagState = {
   },
 };
 
-function sdkFakes(): Record<string, unknown> {
+function sdkFakes(
+  execution: Record<string, unknown> | null = null,
+): Record<string, unknown> {
   return {
     threads: {
       experimental_listPluginMetadata: async () => ({ threads: [] }),
       updatePluginMetadata: async () => ({ ok: true }),
-      defaultExecutionOptions: async () => null,
+      defaultExecutionOptions: async () => execution,
       update: async () => ({ ok: true }),
       archive: async () => ({ ok: true }),
       unarchive: async () => ({ ok: true }),
@@ -77,6 +79,7 @@ interface RenderOptions {
   settings: Record<string, string | number | boolean>;
   threads: PluginSidebarThread[];
   sections?: ReturnType<typeof makeSection>[];
+  execution?: Record<string, unknown> | null;
 }
 
 function renderThreads(options: RenderOptions): RenderedSlot {
@@ -90,7 +93,7 @@ function renderThreads(options: RenderOptions): RenderedSlot {
       searchQuery: "",
     },
     {
-      sdk: sdkFakes(),
+      sdk: sdkFakes(options.execution ?? null),
       settings: options.settings,
       sidebarThreads: {
         status: "ready",
@@ -142,6 +145,29 @@ describe("threadSummary — show more information", () => {
     // …and the project, right-justified behind the tag badge.
     expect(subRight.querySelector(".spooler-row-project")).not.toBeNull();
     expect(badgeOf(rowOf(slot, "focus"))!.textContent).toBe("🔥");
+  });
+
+  it("shows the model name — no provider, no effort — between provider and time", async () => {
+    const slot = renderThreads({
+      settings: { threadSummary: "more" },
+      execution: { model: "acme/gpt-5.2", reasoningLevel: "high" },
+      // A thread id no other test in this file renders: the execution cache
+      // is module-level, and a reused id paints the earlier null entry.
+      threads: [
+        makeThread({ id: "model-subhead", title: "Drift fix", projectId: "proj_a" }),
+      ],
+    });
+    const left = () => (rowOf(slot, "model-subhead").querySelector(".spooler-row-sub-left") as HTMLElement);
+    // The model rides the row's own execution fetch, not the tag bus.
+    await waitFor(() => expect(left().querySelector(".spooler-row-sub-model")).not.toBeNull());
+    const model = left().querySelector(".spooler-row-sub-model") as HTMLElement;
+    // Name only: the effort level stays in the details panel.
+    expect(model.textContent).toBe("gpt-5.2");
+    expect(model.title).toBe("acme/gpt-5.2");
+    // Slot order: provider first, then the model, then the short time.
+    const slots = Array.from(left().children).map((child) => child.className);
+    expect(slots.indexOf("spooler-row-sub-prov")).toBeLessThan(slots.indexOf("spooler-row-sub-model"));
+    expect(slots.indexOf("spooler-row-sub-model")).toBeLessThan(slots.indexOf("spooler-row-time"));
   });
 
   it("names an away-from-home host in the summary", async () => {
@@ -228,6 +254,11 @@ describe("threadSummary — show minimal", () => {
     expect(
       (quiet.querySelector(".spooler-row-sub-left") as HTMLElement)
         .querySelector(".spooler-row-sub-prov"),
+    ).toBeNull();
+    // The model name yields the line with the provider in minimal mode.
+    expect(
+      (quiet.querySelector(".spooler-row-sub-left") as HTMLElement)
+        .querySelector(".spooler-row-sub-model"),
     ).toBeNull();
     expect(
       (quiet.querySelector(".spooler-row-sub-left") as HTMLElement)
