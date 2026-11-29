@@ -144,6 +144,17 @@ to act on them together from a floating dock. Save a query plus filters as a
 named smart view. Swipe a row, by touch or with two fingers on a trackpad,
 to mark it read or archive it; each direction's action is a setting.
 
+### 🧵 A spool pill in the composer
+
+Type <kbd>@</kbd> in any composer and the menu offers your live spools — or
+create a new one from the query you typed. The pill rides in the message, and
+the moment it dispatches (first message, follow-up, steer, or a queued row
+draining) the thread is filed into that spool; a pill naming a deleted spool
+blocks the send with a visible error. The thread context row above the
+composer shows the thread's spool as a chip, with a **New thread in this
+Env./Spool** button beside bb's own new-thread affordance — it opens the
+new-thread composer with the same spool pill already seeded.
+
 </td>
 </tr>
 </table>

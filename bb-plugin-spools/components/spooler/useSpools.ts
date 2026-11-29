@@ -10,7 +10,14 @@
 // Spools only exist while members carry the metadata; an empty spool
 // disappears by definition, so nothing prunes it.
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRealtime, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import {
   deriveSpools,
   familyOf,
@@ -18,6 +25,7 @@ import {
   planAddReconcile,
   planLeadMigration,
   planMetadataWrites,
+  SPOOLS_CHANNEL,
   spoolTitleFor,
   type Spool,
   type SpoolMembership,
@@ -87,6 +95,19 @@ export function useSpools(args: {
   );
 
   const refresh = useCallback(() => setVersion((n) => n + 1), []);
+
+  // Writes from other surfaces (the spool pill hook, agents, CLI) publish on
+  // the plugin's channel; a reconnect reconciles anything missed while off —
+  // the transition itself, not the connected-at-mount steady state.
+  useRealtime(SPOOLS_CHANNEL, refresh);
+  const connection = useRealtimeConnectionState();
+  const previousConnection = useRef(connection);
+  useEffect(() => {
+    if (connection === "connected" && previousConnection.current !== "connected") {
+      refresh();
+    }
+    previousConnection.current = connection;
+  }, [connection, refresh]);
 
   useEffect(() => {
     if (!pluginId) return;

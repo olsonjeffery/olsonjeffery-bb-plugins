@@ -1,0 +1,212 @@
+// Spool pills in the composer.
+//
+// Three pieces:
+//
+// - SpoolSegmentSummary / SpoolSegmentAction — the thread context row's spool
+//   segment: a quiet chip naming the thread's spool, and the "New thread in
+//   this Env./Spool" button beside bb's own new-thread affordance.
+// - SpoolPillSeeder — the app-wide overlay that consumes the seed the button
+//   publishes: it waits for the new-thread composer to mount and inserts the
+//   spool pill into its draft, so the thread the user kicks off files into
+//   the source thread's spool the moment its first message dispatches.
+//
+// The pill itself is the mention provider's (`lib/spools-server.ts`): the @
+// menu offers every live spool plus a "create" pick, and the message.dispatch
+// hook consumes whatever pill the sent message carries. Everything here reads
+// through that same server rpc, so the chip, the button and the pill agree.
+import { useEffect, useSyncExternalStore } from "react";
+import {
+  useBbNavigate,
+  useComposers,
+  useRealtime,
+  useSdk,
+  type ExperimentalThreadContextSegmentProps,
+  type PluginComposerApi,
+} from "@get-bb/plugin-sdk/app";
+import { z } from "zod";
+import { SPOOLS_CHANNEL, SPOOLS_PLUGIN_ID } from "./spoolStore";
+import {
+  clearSpoolSeed,
+  getSpoolSeed,
+  requestSpoolSeed,
+  subscribeSpoolSeed,
+} from "./spoolSeedBus";
+import { Icon } from "@/components/ui/icon";
+
+/** The server rpc's output, minimally read (null: the thread has no spool). */
+export const spoolForThreadOutputSchema = z
+  .object({ spoolId: z.string(), title: z.string() })
+  .nullable();
+
+export interface SpoolRef {
+  spoolId: string;
+  title: string;
+}
+
+/* — The shared per-thread spool ref, one fetch per thread ————————————— */
+
+const refsByThread = new Map<string, SpoolRef | null>();
+const inflightRefs = new Map<string, Promise<void>>();
+let refsVersion = 0;
+const refListeners = new Set<() => void>();
+
+function bumpRefs(): void {
+  refsVersion += 1;
+  for (const listener of [...refListeners]) listener();
+}
+
+function subscribeRefs(listener: () => void): () => void {
+  refListeners.add(listener);
+  return () => {
+    refListeners.delete(listener);
+  };
+}
+
+/** The thread's spool (id + resolved title), or null while unknown or
+ *  unspooled. One rpc read per thread; the spools channel invalidates. */
+export function useSpoolRef(threadId: string): SpoolRef | null {
+  const sdk = useSdk();
+  const version = useSyncExternalStore(subscribeRefs, () => refsVersion);
+  useRealtime(SPOOLS_CHANNEL, () => {
+    refsByThread.clear();
+    inflightRefs.clear();
+    bumpRefs();
+  });
+  useEffect(() => {
+    if (refsByThread.has(threadId) || inflightRefs.has(threadId)) return;
+    const promise = (async () => {
+      try {
+        const result = await sdk.plugins.callRpc({
+          pluginId: SPOOLS_PLUGIN_ID,
+          method: "spool_for_thread",
+          input: { threadId },
+          outputSchema: spoolForThreadOutputSchema,
+        });
+        refsByThread.set(
+          threadId,
+          result ? { spoolId: result.spoolId, title: result.title } : null,
+        );
+      } catch {
+        // Probe failed: degrade to "no spool" so the row stays quiet.
+        refsByThread.set(threadId, null);
+      } finally {
+        inflightRefs.delete(threadId);
+        bumpRefs();
+      }
+    })();
+    inflightRefs.set(threadId, promise);
+  }, [threadId, sdk, version]);
+  return refsByThread.get(threadId) ?? null;
+}
+
+/* — The thread context row's spool segment ————————————————————————— */
+
+/** Quiet chip naming the thread's spool; the row's filing context. */
+export function SpoolSegmentSummary(
+  props: ExperimentalThreadContextSegmentProps,
+) {
+  const spoolRef = useSpoolRef(props.threadId);
+  if (!spoolRef) return null;
+  return (
+    <span className="spooler-context-spool-chip" title={`Spool: ${spoolRef.title}`}>
+      {spoolRef.title}
+    </span>
+  );
+}
+
+/** "New thread in this Env./Spool": opens the new-thread composer on the
+ *  thread's project and seeds its draft with this thread's spool pill, so the
+ *  thread kicked off there files into the same spool on first dispatch. */
+export function SpoolSegmentAction(
+  props: ExperimentalThreadContextSegmentProps,
+) {
+  const spoolRef = useSpoolRef(props.threadId);
+  const navigate = useBbNavigate();
+  if (!spoolRef) return null;
+  const start = () => {
+    requestSpoolSeed({
+      spoolId: spoolRef.spoolId,
+      label: spoolRef.title,
+      projectId: props.projectId,
+    });
+    navigate.toCompose({ projectId: props.projectId, focusPrompt: true });
+  };
+  return (
+    <button
+      type="button"
+      aria-label="New thread in this Env./Spool"
+      title="New thread in this Env./Spool — seeds the composer with this thread's spool pill"
+      onClick={start}
+      className="spooler-context-spool-new"
+    >
+      <Icon name="MessageSquarePlus" className="size-4" aria-hidden="true" />
+    </button>
+  );
+}
+
+/* — The app-wide seeder ———————————————————————————————————————————— */
+
+function composerProjectId(composer: PluginComposerApi): string | null {
+  return composer.scope.kind === "new-thread" ? composer.scope.projectId : null;
+}
+
+/**
+ * Consume one seed: wait (up to ~3s) for the new-thread composer to mount,
+ * then insert the spool pill at its draft's end — only into an EMPTY draft,
+ * so a draft the user already had is never stomped. Gives up quietly when no
+ * empty new-thread composer appears.
+ */
+export function SpoolPillSeeder() {
+  const seed = useSyncExternalStore(subscribeSpoolSeed, getSpoolSeed);
+  const composers = useComposers();
+  useEffect(() => {
+    if (!seed) return;
+    let cancelled = false;
+    const deadline = Date.now() + 3000;
+    const attempt = () => {
+      if (cancelled) return;
+      const onScreen = composers.filter(
+        (composer) => composer.scope.kind === "new-thread",
+      );
+      const empty = onScreen.filter(
+        (composer) =>
+          composer.isEmpty &&
+          composer.draft.mentions.length === 0 &&
+          composer.draft.text.trim() === "",
+      );
+      const target =
+        seed.projectId !== null
+          ? empty.find((c) => composerProjectId(c) === seed.projectId) ??
+            empty[0]
+          : empty[0];
+      if (target) {
+        try {
+          target.insert(
+            [{ provider: "spool", id: `s:${seed.spoolId}`, label: seed.label }, " "],
+            { at: "end" },
+          );
+        } catch {
+          // The handle went away mid-write: leave the seed for a retry.
+        }
+        clearSpoolSeed(seed.token);
+        return;
+      }
+      // A composer that is already holding a draft is a hard stop: never
+      // stomp what the user had, and do not linger waiting for another.
+      if (onScreen.length > 0) {
+        clearSpoolSeed(seed.token);
+        return;
+      }
+      if (Date.now() < deadline) {
+        window.setTimeout(attempt, 150);
+      } else {
+        clearSpoolSeed(seed.token);
+      }
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+    };
+  }, [seed, composers]);
+  return null;
+}

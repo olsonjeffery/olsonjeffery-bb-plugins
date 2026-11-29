@@ -1,6 +1,17 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
+import * as pluginSdk from "@get-bb/plugin-sdk/app";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// These tests render the hook bare (no slot env), so the realtime refresh
+// (spool-pill consumption, other surfaces) is stubbed out.
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
+  ...await importOriginal<typeof pluginSdk>(),
+}));
+vi.spyOn(pluginSdk, "useRealtime").mockReturnValue(undefined as never);
+vi.spyOn(pluginSdk, "useRealtimeConnectionState").mockReturnValue(
+  "connected" as never,
+);
 
 const { fakeList, fakeUpdate } = vi.hoisted(() => ({
   fakeList: vi.fn(),

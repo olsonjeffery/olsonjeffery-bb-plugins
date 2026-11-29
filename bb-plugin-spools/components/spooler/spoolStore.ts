@@ -44,6 +44,13 @@ export interface Spool {
 
 export const SPOOL_ID_PREFIX = "spool_";
 
+/** This plugin's installed id (the pluginId every metadata write carries). */
+export const SPOOLS_PLUGIN_ID = "spools";
+
+/** This plugin's realtime channel: every membership write (sidebar, menu,
+ *  spool pill consumption) publishes here so open sidebars refetch. */
+export const SPOOLS_CHANNEL = "spools-changed";
+
 /** Metadata keys owned by this plugin. All live under the spool namespace. */
 export const SPOOL_META_KEYS = ["spool", "spoolJoined", "spoolLead", "spoolTitle"] as const;
 

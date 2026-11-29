@@ -4,6 +4,31 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.16.0 — 2026-11-16
+
+### Added
+- **A spool pill in the composer.** The @-mention menu gains a **Spools**
+  provider: the live spools (title + member count), plus a create pick — the
+  typed query as a new spool, or "New Spool" when nothing is typed. The pill
+  is consumed at bb's `message.dispatch` checkpoint, so every way a message
+  reaches the agent files the thread into the pill's spool: a thread's first
+  message, a follow-up, a steer, or a queued row draining. A pill naming a
+  deleted spool blocks the send twice over (resolve throws at send; the hook
+  rejects the dispatch), the create pick validates its name (1–60 chars), and
+  an exact-title match files into the existing spool instead of creating a
+  twin. Re-attempts re-file the same spool — a no-op — so the handler stays
+  idempotent; moves replace the current spool with the sidebar's own release
+  semantics (lead + frozen title migrate to the next-oldest member).
+- **The thread context row's spool segment.** A quiet chip naming the
+  thread's spool, and a **New thread in this Env./Spool** button beside bb's
+  own new-thread affordance: it opens the new-thread composer on the thread's
+  project and seeds its empty draft with the same spool pill (a draft the
+  user already had is never stomped). The segment renders only while the
+  thread has a spool.
+- **Realtime spool sync.** Every membership write — sidebar, menu, CLI, or
+  pill consumption — publishes the plugin's `spools-changed` channel, and the
+  sidebar refetches on it (reconnect reconciles anything missed).
+
 ## 0.15.0 — 2026-11-16
 
 ### Added

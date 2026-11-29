@@ -319,6 +319,39 @@ written with or without their `spool_` prefix):
   an existing spool (moving the whole spool to the target's section when you address a
   member), or `new` to start one from the thread.
 
+## The composer spool pill
+
+The composer's @-mention menu gains a **Spools** provider (server-side, so every
+composer — new-thread, thread, steering — offers it): typing `@` lists the live
+spools (title + member count) and one extra pick — the typed query as a **new
+spool** (`Create a New Spool` when nothing is typed; hidden when the query
+already names a spool exactly). Picking inserts a **spool pill** (`@<title>`,
+owned by the Spools plugin) into the draft.
+
+- **Consumption is the server's `message.dispatch` checkpoint** — every way a
+  message reaches the agent: a thread's first message, a follow-up, a steer, a
+  queued row draining. The hook files the target thread into the pill's spool
+  (add-position setting picks the roster end; the whole move is a metadata
+  write, same shapes the sidebar uses), publishing the `spools-changed`
+  channel so open sidebars refetch.
+- **Validity is enforced twice**: the pill's resolve throws at send time when
+  the spool is gone (visible error, send blocked), and the hook rejects the
+  dispatch with a message naming the stale pill. The create pick validates its
+  name (1–60 chars) the same way; at dispatch an exact-title match files into
+  the existing spool instead of creating a twin.
+- Re-attempts (drains, retries) re-run the hook: re-filing the same spool
+  writes nothing, so the handler stays idempotent. Moving replaces any current
+  spool (lead + frozen title migrate to the next-oldest member, the sidebar's
+  own release semantics).
+- The thread context row (above the composer) gains a **spool segment**: a
+  quiet chip naming the thread's spool, and the **New thread in this
+  Env./Spool** button beside bb's own new-thread affordance. It opens the
+  new-thread composer on the thread's project and seeds its draft with the
+  thread's spool pill — an empty draft only (a draft the user already had is
+  never stomped; the seed is dropped instead) — so the thread kicked off there
+  files into the same spool on first dispatch. The segment renders only while
+  the thread has a spool.
+
 ## Thread Tags integration
 
 When VladPolet's `bb-plugin-thread-tags` is installed and enabled, spool

@@ -11,14 +11,16 @@ import {
   SWIPE_ACTION_OPTION_LABELS,
 } from "./lib/swipe";
 import { buildSpoolsCli } from "./cli-spools";
+import { registerSpoolPills } from "./lib/spools-server";
 
 export default async function plugin(bb: BbPluginApi) {
   bb.log.info("loaded");
   bb.cli.register(buildSpoolsCli(bb));
 
   // Read in the frontend through useSettings(); every value has a default,
-  // so the sidebar keeps working before the first load resolves.
-  bb.settings.define({
+  // so the sidebar keeps working before the first load resolves. The handle
+  // also serves server-side reads (the pill hook's add-position).
+  const settings = bb.settings.define({
     celebrate: {
       type: "boolean",
       label: "Completion pop",
@@ -105,13 +107,23 @@ export default async function plugin(bb: BbPluginApi) {
       type: "select",
       label: "Behavior when adding thread to spool",
       description:
-        "Where a new arrival lands when a thread joins a spool — thrown by context menu or palette. Members stay sorted oldest-first regardless.",
+        "Where a new arrival lands when a thread joins a spool — thrown by context menu, palette, or a composer spool pill. Members stay sorted oldest-first regardless.",
       options: ["bottom", "top"],
       experimental_optionLabels: {
         bottom: "Add to bottom of spool",
         top: "Add to top of spool",
       },
       default: "bottom",
+    },
+  });
+
+  // The composer's @Spools pill: the mention provider, the message.dispatch
+  // hook that consumes a pill by filing the thread, and the rpc the "New
+  // thread in this Env./Spool" button reads.
+  registerSpoolPills(bb, {
+    addPosition: async () => {
+      const values = await settings.get();
+      return values.addPosition === "top" ? "top" : "bottom";
     },
   });
 

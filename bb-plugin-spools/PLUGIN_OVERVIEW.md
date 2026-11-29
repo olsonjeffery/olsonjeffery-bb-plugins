@@ -41,6 +41,13 @@ A thread list you can read at a glance, for BB.
   comfortable or compact density, keyboard traversal with quick archive and
   pin, multi-select bulk actions, and menu-only filing — **Move to section**
   in a row's ⋯ menu, right-click or touch press-and-hold.
+- **A spool pill in the composer.** The @-mention menu lists the live spools
+  (and a create pick); whatever pill the sent message carries is consumed at
+  bb's dispatch checkpoint — the thread is filed into that spool, whether it
+  is starting, steering or draining from the queue. A stale pill blocks the
+  send with a visible error. The thread context row gains a spool chip and a
+  **New thread in this Env./Spool** button that seeds the new-thread composer
+  with the same pill.
 - **A sidebar that reads like bb-app's own.** Flat rows on the plain
   sidebar with bb's rounded hover tubes, one-line caption headers whose pills
   only appear when a count is above zero, stock depth indents and family
