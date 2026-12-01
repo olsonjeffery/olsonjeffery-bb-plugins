@@ -22,12 +22,19 @@ function textBlock(mentions: unknown[]): unknown {
   return { type: "text", text: "hi", mentions };
 }
 
+// The WIRE shape: the mention resource sits under `resource`, and the item
+// id is provider-namespaced ("spool:s:spool_abc") — the shape Personas'
+// dispatch reader documents and the live hook depends on.
 function pill(itemId: string, label = "My Spool"): unknown {
-  return { kind: "plugin", pluginId: PLUGIN_ID, itemId, label };
+  return {
+    resource: { kind: "plugin", pluginId: PLUGIN_ID, itemId, label },
+  };
 }
 
 function otherPill(itemId: string): unknown {
-  return { kind: "plugin", pluginId: "other-plugin", itemId, label: "x" };
+  return {
+    resource: { kind: "plugin", pluginId: "other-plugin", itemId, label: "x" },
+  };
 }
 
 import type { ServerSpoolMember } from "./spools-server";
@@ -91,9 +98,19 @@ describe("firstSpoolPill", () => {
     expect(firstSpoolPill(PLUGIN_ID, blocks)).toBeNull();
   });
 
-  it("reads the wire-namespaced item id the host composes", () => {
-    const blocks = [textBlock([pill(`spools:s:spool_1`)])];
+  it("reads the provider-namespaced item id the host composes on the wire", () => {
+    const blocks = [textBlock([pill(`spool:s:spool_1`)])];
     expect(firstSpoolPill(PLUGIN_ID, blocks)?.itemId).toBe("s:spool_1");
+    // The create pick is namespaced the same way.
+    const created = [textBlock([pill(`spool:new:Fix%20the%20build`)])];
+    expect(firstSpoolPill(PLUGIN_ID, created)?.itemId).toBe("new:Fix%20the%20build");
+  });
+
+  it("accepts a bare item id (older queued rows) and refuses other prefixes", () => {
+    expect(firstSpoolPill(PLUGIN_ID, [textBlock([pill("s:spool_1")])])?.itemId).toBe("s:spool_1");
+    expect(
+      firstSpoolPill(PLUGIN_ID, [textBlock([pill("other:s:spool_1")])]),
+    ).toBeNull();
   });
 
   it("finds nothing without a pill", () => {
@@ -116,9 +133,14 @@ describe("item id encoding", () => {
     expect(spoolNameFromItemId("s:spool_1")).toBeNull();
   });
 
-  it("normalizes the wire namespace off the item id", () => {
-    expect(normalizeSpoolItemId("spools:s:x", PLUGIN_ID)).toBe("s:x");
-    expect(normalizeSpoolItemId("s:x", PLUGIN_ID)).toBe("s:x");
+  it("normalizes the provider namespace off the item id", () => {
+    expect(normalizeSpoolItemId("spool:s:x")).toBe("s:x");
+    expect(normalizeSpoolItemId("spool:new:Name")).toBe("new:Name");
+    // Older queued rows may carry the bare id; the plugin-id prefix is not
+    // the wire namespace but stays accepted defensively.
+    expect(normalizeSpoolItemId("s:x")).toBe("s:x");
+    expect(normalizeSpoolItemId("spools:s:x")).toBe("s:x");
+    expect(normalizeSpoolItemId("other:s:x")).toBe("other:s:x");
   });
 });
 

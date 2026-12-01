@@ -72,15 +72,30 @@ export interface SpoolIndex {
   threadTitle(threadId: string): string | null;
 }
 
-/** Strip a wire-namespaced item id (`spools:s:x`) back to the raw item id. */
-export function normalizeSpoolItemId(itemId: string, pluginId: string): string {
-  const wirePrefix = `${pluginId}:`;
-  return itemId.startsWith(wirePrefix)
-    ? itemId.slice(wirePrefix.length)
-    : itemId;
+/** The mention provider id this plugin registers ("spool" — NOT the plugin
+ *  id "spools"). The host composes wire item ids as "<providerId>:<itemId>",
+ *  so a pill on the wire reads "spool:s:spool_abc". */
+export const SPOOL_MENTION_PROVIDER_ID = "spool";
+
+/** Strip the wire namespace off a pill's item id: the dispatch hook's blocks
+ *  carry "<providerId>:<itemId>" (the host strips it only where it calls
+ *  resolve()). A bare id is accepted for older queued rows; any OTHER prefix
+ *  is not ours. */
+export function normalizeSpoolItemId(itemId: string): string {
+  for (const prefix of [`${SPOOL_MENTION_PROVIDER_ID}:`, "spools:"]) {
+    if (itemId.startsWith(prefix)) return itemId.slice(prefix.length);
+  }
+  return itemId;
 }
 
-/** The pill carried by one text block, as the schema shapes it. */
+/** One text block's wire mentions, duck-typed: the hook's blocks are
+ *  core-owned runtime values (mirrors the Personas plugin's reader). The
+ *  mention resource sits under `resource`. */
+interface WireTextBlock {
+  type?: unknown;
+  mentions?: readonly { resource?: unknown }[] | undefined;
+}
+
 interface BlockMention {
   kind?: string;
   pluginId?: string;
@@ -88,7 +103,9 @@ interface BlockMention {
   label?: string;
 }
 
-/** First spool pill in a dispatch's prompt blocks, or null. */
+/** First spool pill in a dispatch's prompt blocks, or null. The wire shape
+ *  mirrors the Personas plugin's reader: the mention resource sits under
+ *  `resource`, and its itemId is provider-namespaced on the wire. */
 export function firstSpoolPill(
   pluginId: string,
   blocks: readonly unknown[],
@@ -97,18 +114,22 @@ export function firstSpoolPill(
     if (!block || typeof block !== "object") continue;
     const record = block as Record<string, unknown>;
     if (record["type"] !== "text") continue;
-    const mentions = record["mentions"];
-    if (!Array.isArray(mentions)) continue;
-    for (const mention of mentions as BlockMention[]) {
+    const mentions = (record as WireTextBlock).mentions ?? [];
+    for (const mention of mentions) {
       if (!mention || typeof mention !== "object") continue;
-      if (mention.kind !== "plugin" || mention.pluginId !== pluginId) continue;
-      const raw = normalizeSpoolItemId(String(mention.itemId ?? ""), pluginId);
+      const resource = mention.resource as BlockMention | undefined;
+      if (!resource || typeof resource !== "object") continue;
+      if (resource.kind !== "plugin" || resource.pluginId !== pluginId) continue;
+      if (typeof resource.itemId !== "string" || resource.itemId.length === 0) {
+        continue;
+      }
+      const raw = normalizeSpoolItemId(resource.itemId);
       if (!raw.startsWith(SPOOL_ITEM_PREFIX) && !raw.startsWith(SPOOL_NEW_PREFIX)) {
         continue;
       }
       return {
         itemId: raw,
-        label: typeof mention.label === "string" ? mention.label : null,
+        label: typeof resource.label === "string" ? resource.label : null,
       };
     }
   }
@@ -271,13 +292,14 @@ async function listThreads(bb: BbPluginApi): Promise<ListRow[]> {
   const byId = new Map<string, ListRow>();
   for (const archived of [false, true] as const) {
     for (let offset = 0; ; offset += PAGE) {
-      const response = (await bb.sdk.threads.list({
+      // threads.list answers with the rows THEMSELVES (an array), not a
+      // { threads } envelope — the shape Personas' listChats also reads.
+      const rows = (await bb.sdk.threads.list({
         archived,
         includeHidden: true,
         limit: PAGE,
         offset,
-      })) as unknown as { threads?: readonly ListRow[] };
-      const rows = response.threads ?? [];
+      })) as unknown as ListRow[];
       for (const row of rows) {
         if (!byId.has(row.id)) byId.set(row.id, row);
       }
@@ -440,7 +462,7 @@ export function registerSpoolPills(bb: BbPluginApi, options: SpoolsServerOptions
       return items;
     },
     resolve: async (itemId) => {
-      const raw = normalizeSpoolItemId(itemId, bb.pluginId);
+      const raw = normalizeSpoolItemId(itemId);
       if (raw.startsWith(SPOOL_ITEM_PREFIX)) {
         const spoolId = raw.slice(SPOOL_ITEM_PREFIX.length);
         const index = await readSpoolIndex(bb);
