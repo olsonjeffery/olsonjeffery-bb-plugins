@@ -43,16 +43,29 @@ on every turn.
   entries pointing at the same note, are the user's to make and remove.
 - The joined pool text is injected into every turn of the persona's chats
   (`renderPersonaInstructions`), clamped to BB's 4096-character
-  instruction-contribution limit when the pool outgrows it. The clamp budget
-  is `instructionBodyBudgetFor(name)` — the limit minus the name-dependent
-  wrapper — and the EDITOR compares the wire pool's joined live text against
-  the same number, rendering an amber warning (counts included) when the
-  pool would truncate in chats. Lockstep is load-bearing: both call the
-  same helper.
-- Live bodies are clamped to MAX_PROMPT_TEXT (3500) at cache-read time —
-  refreshNoteBodies and refreshDocBodies (and both import seeding sites) —
-  so one long note or vault file can never carry more than a typed prompt
-  could, and can't silently evict its pool-mates from the injected text.
+  instruction-contribution limit when the pool outgrows it — cut at the
+  nearest sentence (`lastSentenceEnd`), an ellipsis marking the cut. The
+  clamp budget is `instructionBodyBudgetFor(name)` — the limit minus the
+  name-dependent wrapper.
+- The overflow is DELIVERED, not dropped: `instructionSplitFor(body, budget)`
+  returns `{injected, remainder}`, and `deliverOverflowInstructions` (fired
+  fire-and-forget from the message.dispatch hook right after the binding
+  write, once per thread via the mapping guard) resolves live text, chunks
+  the remainder at sentence boundaries (`chunkBySentences`, max
+  MAX_PROMPT_TEXT), and `bb.sdk.threads.send`s each part with mode
+  "queue-if-active" + originPluginId — ordinary visible messages headed
+  "[Personas] Standing instructions for X, continued (i/n)" with a
+  do-not-reply note. The user sees the whole persona arrive; the agent reads
+  it as context. Every failure only logs.
+- The EDITOR compares the wire pool's joined live text against the budget
+  with the same `instructionSplitFor` helper, rendering an amber warning
+  (pool size, budget, remainder size) that says the remainder arrives
+  post-start. Lockstep is load-bearing: all three call the same helpers.
+- Live bodies are clamped to MAX_PROMPT_TEXT (3500) at cache-read time
+  (`clampLiveBody`, sentence-aware) — refreshNoteBodies and
+  refreshDocBodies (and both import seeding sites) — so one long note or
+  vault file can never carry more than a typed prompt could, and can't
+  silently evict its pool-mates from the injected text.
 - Databases from before the pool carry each persona's legacy single
   `instructions` column into one text prompt on the next start — once per
   persona, idempotent across restarts.

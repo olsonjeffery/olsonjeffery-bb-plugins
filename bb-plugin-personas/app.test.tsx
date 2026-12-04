@@ -1352,24 +1352,26 @@ describe("personas nav panel", () => {
   it("warns when the pool's live text overflows the injection budget, and stays quiet under it", async () => {
     const panel = await loadPanel();
 
-    // persona_9's two prompts join past "Reviewer"'s budget: the same
-    // tail-clamp the server applies must be warned about in the editor.
+    // persona_9's two prompts join past "Reviewer"'s budget: the overflow is
+    // delivered to chats post-start, and the editor must say so — with the
+    // same split numbers the server computes.
     const overflowing = renderSlot(panel, { subPath: "persona_9/edit" }, { rpc: RPC });
     const budget = instructionBodyBudgetFor("Reviewer");
     const joined = joinedPromptText(PERSONA_OVERFLOWING_POOL.prompts).length;
     expect(joined).toBeGreaterThan(budget);
     await overflowing.findByText(
       new RegExp(
-        `This pool injects ${joined} characters of live text per turn, over the ${budget}-character budget`,
+        `This pool's live text is ${joined} characters, over the ${budget}-character per-turn budget`,
       ),
     );
+    await overflowing.findByText(/arrive as a follow-up message right after each chat starts/);
     overflowing.lifecycle.unmount();
 
     // An ordinary pool (persona_1: one 30-character prompt) never warns.
     const fits = renderSlot(panel, { subPath: "persona_1/edit" }, { rpc: RPC });
     await fits.findByText("Prompt pool");
     expect(
-      fits.queryByText(/over the \d+-character budget/),
+      fits.queryByText(/over the \d+-character per-turn budget/),
     ).toBeNull();
     fits.lifecycle.unmount();
   });

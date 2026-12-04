@@ -39,6 +39,7 @@ import {
   displayName,
   draftBlockers,
   instructionBodyBudgetFor,
+  instructionSplitFor,
   joinedPromptText,
   MAX_DEFAULT_USER_MESSAGE,
   MAX_NAME,
@@ -438,14 +439,18 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
   const modelBlocked = isDraft && blockers.includes("a model");
 
   // The injection-budget warning: BB caps a persona's per-turn instruction
-  // contribution at 4096 characters, and a pool over its budget gets its
-  // tail cut off in chats. The wire prompts carry live-resolved text (note
-  // and doc bodies included), so this is exactly what the server would
-  // join — compared against the same name-dependent budget the server
-  // clamps against, so a healthy pool never shows the warning.
-  const injectedLength = joinedPromptText(persona.prompts).length;
+  // contribution at 4096 characters. A pool over its budget still gets the
+  // whole persona into the chat — the head injects per turn and the
+  // remainder is delivered as a follow-up message right after the chat
+  // starts — but the warning keeps the split visible so the user can curate
+  // the pool to fit. The wire prompts carry live-resolved text (note and doc
+  // bodies included), so this is exactly what the server would join —
+  // computed with the same split helper the server clamps and delivers
+  // against, so a healthy pool never shows the warning.
+  const joinedLiveText = joinedPromptText(persona.prompts);
   const injectionBudget = instructionBodyBudgetFor(currentPersona.name);
-  const poolOverflows = injectedLength > injectionBudget;
+  const { remainder } = instructionSplitFor(joinedLiveText, injectionBudget);
+  const poolOverflows = remainder.length > 0;
 
   async function publish() {
     setIsBusy(true);
@@ -839,9 +844,12 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
         </div>
         {poolOverflows ? (
           <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-            This pool injects {injectedLength} characters of live text per
-            turn, over the {injectionBudget}-character budget — the tail is
-            cut off in chats. Shorten the documents or remove entries to fit.
+            This pool&apos;s live text is {joinedLiveText.length} characters,
+            over the {injectionBudget}-character per-turn budget. Chats
+            inject the head; the remaining {remainder.length} characters
+            arrive as a follow-up message right after each chat starts.
+            Shorten the documents or remove entries to fit everything in the
+            per-turn injection.
           </p>
         ) : null}
         {promptError !== null ? (

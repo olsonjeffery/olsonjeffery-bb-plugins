@@ -400,6 +400,83 @@ export function clampPromptText(text: string): string {
 }
 
 /**
+ * The index just past the last sentence terminator in `text` — a `.`, `!`, or
+ * `?` sitting at the very end of `text` or followed by whitespace — or -1
+ * when the text carries no sentence end at all (a wall of prose or code).
+ * Scanning back from the end makes "nearest sentence" the rule for both
+ * truncation cuts and chunk separations.
+ */
+export function lastSentenceEnd(text: string): number {
+  for (let index = text.length - 1; index >= 0; index -= 1) {
+    const character = text[index];
+    if (character !== "." && character !== "!" && character !== "?") continue;
+    const next = text[index + 1];
+    if (next === undefined || /\s/.test(next)) return index + 1;
+  }
+  return -1;
+}
+
+/**
+ * Splits a pool's joined text against an injection budget: `injected` is
+ * what the per-turn injection carries — cut at the nearest sentence, an
+ * ellipsis marking the cut — and `remainder` is everything past that cut,
+ * the part a post-start delivery message carries instead. No overflow →
+ * the whole body injects and the remainder is empty. A body with no
+ * sentence end inside the budget falls back to a hard cut (the remainder
+ * then starts mid-word; there is no smaller honest unit).
+ */
+export function instructionSplitFor(
+  body: string,
+  budget: number,
+): { injected: string; remainder: string } {
+  if (body.length <= budget) return { injected: body, remainder: "" };
+  // One character is reserved for the ellipsis marker.
+  const hard = body.slice(0, budget - 1);
+  const cut = lastSentenceEnd(hard);
+  const injected = cut > 0 ? `${hard.slice(0, cut)}…` : `${hard}…`;
+  const remainder = body.slice(cut > 0 ? cut : hard.length).trim();
+  return { injected, remainder };
+}
+
+/**
+ * Clamps a live source's body to the per-prompt budget the way a typed
+ * prompt is clamped, but cuts at the nearest sentence and marks the cut
+ * with an ellipsis — an overflowing body never ends mid-word.
+ */
+export function clampLiveBody(
+  text: string,
+  max: number = MAX_PROMPT_TEXT,
+): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const hard = trimmed.slice(0, max - 1);
+  const cut = lastSentenceEnd(hard);
+  const kept = cut > 0 ? hard.slice(0, cut) : hard;
+  return `${kept.trimEnd()}…`;
+}
+
+/**
+ * Splits delivered instruction text into message-sized parts, each cut at
+ * the nearest sentence boundary; a single sentence longer than `max` is
+ * hard-cut (there is no smaller honest unit). The final part may be short.
+ */
+export function chunkBySentences(text: string, max: number): string[] {
+  if (text.length <= max) return [text];
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const hard = rest.slice(0, max);
+    const cut = lastSentenceEnd(hard);
+    const take = cut > 0 ? cut : hard.length;
+    const chunk = rest.slice(0, take).trim();
+    if (chunk.length > 0) chunks.push(chunk);
+    rest = rest.slice(take).trim();
+  }
+  if (rest.length > 0) chunks.push(rest);
+  return chunks;
+}
+
+/**
  * Normalizes a Default User Message for storage: trimmed, length-bounded,
  * and collapsed to "" when only whitespace — empty means none provided, so
  * nothing gets injected into the composer.
@@ -806,10 +883,12 @@ export function instructionBodyBudgetFor(name: string): number {
  */
 export function renderPersonaInstructions(persona: Persona): string {
   const { header, footer } = personaInstructionWrapper(persona.name);
-  const budget = instructionBodyBudgetFor(persona.name);
   const body = joinedPromptText(persona.prompts);
-  const clamped = body.length > budget ? `${body.slice(0, budget - 1)}…` : body;
-  return `${header}\n${clamped}\n${footer}`;
+  const { injected } = instructionSplitFor(
+    body,
+    instructionBodyBudgetFor(persona.name),
+  );
+  return `${header}\n${injected}\n${footer}`;
 }
 
 export type Route =

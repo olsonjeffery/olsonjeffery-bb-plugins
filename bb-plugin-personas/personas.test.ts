@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   avatarTint,
   clampDefaultUserMessage,
+  clampLiveBody,
   clampPromptText,
+  chunkBySentences,
   decodeDocPromptRef,
   decodeNotePromptRef,
   displayName,
@@ -17,6 +19,7 @@ import {
   docsPromptBody,
   INSTRUCTION_LIMIT,
   instructionBodyBudgetFor,
+  instructionSplitFor,
   isPersonaColor,
   isSingleEmoji,
   joinedPromptText,
@@ -26,6 +29,7 @@ import {
   MAX_PROMPT_TEXT,
   newPromptId,
   NOTE_UNAVAILABLE_TEXT,
+  lastSentenceEnd,
   normalizeEmoji,
   parseRoute,
   personaColorTint,
@@ -200,6 +204,21 @@ describe("renderPersonaInstructions", () => {
     expect(rendered).not.toContain("TAIL_MARKER");
   });
 
+  it("cuts an overflowing pool at the nearest sentence, not mid-word", () => {
+    const rendered = renderPersonaInstructions({
+      ...persona,
+      prompts: [
+        prompt(`First sentence here. ${"x".repeat(3700)}`, 0),
+      ],
+    });
+    // The injection keeps the sentence, marks the cut, and carries none of
+    // the second sentence's body.
+    expect(rendered).toContain("First sentence here.…");
+    expect(rendered).not.toContain("xxxxxxxxxx");
+    expect(rendered.endsWith("</persona-instructions>")).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(INSTRUCTION_LIMIT);
+  });
+
   it("renders the wrapper with an empty pool rather than nothing at all", () => {
     const rendered = renderPersonaInstructions({ ...persona, prompts: [] });
     expect(rendered).toContain("Pirate");
@@ -254,6 +273,111 @@ describe("instructionBodyBudgetFor", () => {
     );
     // And it never dips below zero, even at the name cap.
     expect(instructionBodyBudgetFor("P".repeat(MAX_NAME))).toBeGreaterThan(0);
+  });
+});
+
+describe("lastSentenceEnd", () => {
+  it("finds the last sentence terminator followed by whitespace or the end", () => {
+    expect(lastSentenceEnd("One. Two. Three.")).toBe(16);
+    expect(lastSentenceEnd("One. Two. Three.")).toBe("One. Two. Three.".length);
+    // The nearest terminator scanning back: "Three?" ends the last sentence.
+    expect(lastSentenceEnd("One. Two! Three? Four")).toBe(16);
+    expect(lastSentenceEnd("One.  Two.")).toBe(10);
+  });
+
+  it("returns -1 when no sentence terminator exists", () => {
+    expect(lastSentenceEnd("no terminators here")).toBe(-1);
+    expect(lastSentenceEnd("")).toBe(-1);
+  });
+
+  it("skips terminators glued to the next word (abbreviations, decimals)", () => {
+    // "e.g." is glued; the sentence end after "sparingly." is the nearest.
+    expect(lastSentenceEnd("Use e.g. sparingly. Done")).toBe(19);
+    expect(lastSentenceEnd("pi is 3.14 here")).toBe(-1);
+  });
+});
+
+describe("instructionSplitFor", () => {
+  it("returns the whole body with an empty remainder when it fits", () => {
+    expect(instructionSplitFor("Short.", 100)).toEqual({
+      injected: "Short.",
+      remainder: "",
+    });
+  });
+
+  it("cuts at the nearest sentence and hands the rest to the remainder", () => {
+    const body = `${"a".repeat(50)} First. ${"b".repeat(50)} Second. ${"c".repeat(50)} Third.`;
+    const { injected, remainder } = instructionSplitFor(body, 60);
+    // The injected head ends right after "First." plus the marker.
+    expect(injected).toBe(`${"a".repeat(50)} First.…`);
+    // The remainder starts at the next sentence, whitespace trimmed.
+    expect(remainder).toBe(`${"b".repeat(50)} Second. ${"c".repeat(50)} Third.`);
+  });
+
+  it("keeps the cut within the budget: ellipsis included", () => {
+    const body = `${"a".repeat(40)}. ${"b".repeat(40)}.`;
+    const budget = 30;
+    const { injected } = instructionSplitFor(body, budget);
+    expect(injected.length).toBeLessThanOrEqual(budget);
+    expect(injected.endsWith("…")).toBe(true);
+  });
+
+  it("falls back to a hard cut when the budget holds no sentence end", () => {
+    const body = "x".repeat(100);
+    const { injected, remainder } = instructionSplitFor(body, 40);
+    expect(injected).toBe(`${"x".repeat(39)}…`);
+    expect(remainder).toBe("x".repeat(61));
+  });
+});
+
+describe("clampLiveBody", () => {
+  it("passes short and exact-fit bodies through trimmed", () => {
+    expect(clampLiveBody("  Short body.  ")).toBe("Short body.");
+    expect(clampLiveBody("x".repeat(3500))).toBe("x".repeat(3500));
+  });
+
+  it("cuts an overflowing body at the nearest sentence with an ellipsis marker", () => {
+    const body = `${"a".repeat(3400)}. ${"b".repeat(200)} TAIL_NEVER_INJECTED`;
+    const clamped = clampLiveBody(body);
+    expect(clamped).toBe(`${"a".repeat(3400)}.…`);
+    expect(clamped.length).toBeLessThanOrEqual(3500);
+  });
+
+  it("falls back to a hard cut when there is no sentence end, still within budget", () => {
+    const clamped = clampLiveBody("x".repeat(4000));
+    expect(clamped).toBe(`${"x".repeat(3499)}…`);
+  });
+
+  it("honors a custom max", () => {
+    expect(clampLiveBody("One. Two. Three.", 8)).toBe("One.…");
+    expect(clampLiveBody("x".repeat(20), 10)).toBe("xxxxxxxxx…");
+  });
+});
+
+describe("chunkBySentences", () => {
+  it("returns the text alone when it fits", () => {
+    expect(chunkBySentences("One. Two.", 100)).toEqual(["One. Two."]);
+  });
+
+  it("splits at sentence boundaries, one sentence over the max becomes its own part", () => {
+    const text = `${"a".repeat(30)}. ${"b".repeat(30)}. ${"c".repeat(10)}.`;
+    expect(chunkBySentences(text, 40)).toEqual([
+      `${"a".repeat(30)}.`,
+      `${"b".repeat(30)}.`,
+      `${"c".repeat(10)}.`,
+    ]);
+  });
+
+  it("hard-cuts a single sentence longer than the max", () => {
+    expect(chunkBySentences("x".repeat(100), 30)).toHaveLength(4);
+  });
+
+  it("never drops content — the parts recombine to the collapsed original", () => {
+    const text = `${"a".repeat(30)}. ${"b".repeat(30)}. ${"c".repeat(30)}.`;
+    const recombined = chunkBySentences(text, 40)
+      .join(" ")
+      .replace(/\s+/g, " ");
+    expect(recombined).toBe(text.replace(/\s+/g, " "));
   });
 });
 

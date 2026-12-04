@@ -537,14 +537,14 @@ describe("instruction routing", () => {
     expect(instructions).not.toContain("kind: note");
   });
 
-  it("clamps a Docs file's live body to the per-prompt budget at the cache", async () => {
+  it("clamps a Docs file's live body to the per-prompt budget at the cache, cut at a sentence", async () => {
     // A typed prompt can't exceed 3500 characters; a live source must never
     // carry more than that either — otherwise one long document eats the
-    // whole injection budget and silently evicts its pool-mates.
-    const longBody = `${"a".repeat(MAX_PROMPT_TEXT + 500)}TAIL_NEVER_INJECTED`;
+    // whole injection budget and silently evicts its pool-mates. The cut
+    // lands at the nearest sentence, an ellipsis marking it.
     stubCrossPluginRpc({
       "simple-notes:readNote": () => ({
-        content: longBody,
+        content: `${"a".repeat(3400)}. ${"b".repeat(200)} TAIL_NEVER_INJECTED`,
         contentEncoding: "utf8",
       }),
     });
@@ -561,12 +561,12 @@ describe("instruction routing", () => {
       personaId,
     })) as { persona: { prompts: { type: string; text: string }[] } };
     const entry = persona!.prompts.find((prompt) => prompt.type === "doc")!;
-    expect(entry.text.length).toBe(MAX_PROMPT_TEXT);
-    expect(entry.text.endsWith("TAIL_NEVER_INJECTED")).toBe(false);
+    expect(entry.text).toBe(`${"a".repeat(3400)}.…`);
+    expect(entry.text.length).toBeLessThanOrEqual(MAX_PROMPT_TEXT);
 
     const provide = host.harness.registrations.instructionProvider!;
     const instructions = provide({ threadId, projectId: "proj_personal" });
-    expect(instructions).toContain("a".repeat(MAX_PROMPT_TEXT));
+    expect(instructions).toContain(`${"a".repeat(3400)}.…`);
     expect(instructions).not.toContain("TAIL_NEVER_INJECTED");
   });
 
@@ -591,11 +591,13 @@ describe("instruction routing", () => {
       personaId,
     })) as { persona: { prompts: { type: string; text: string }[] } };
     const entry = persona!.prompts.find((prompt) => prompt.type === "note")!;
-    expect(entry.text.length).toBe(MAX_PROMPT_TEXT);
+    // A wall of text with no sentence end hard-cuts at the budget, marker
+    // included.
+    expect(entry.text).toBe(`${"b".repeat(MAX_PROMPT_TEXT - 1)}…`);
 
     const provide = host.harness.registrations.instructionProvider!;
     const instructions = provide({ threadId, projectId: "proj_personal" });
-    expect(instructions).toContain("b".repeat(MAX_PROMPT_TEXT));
+    expect(instructions).toContain("b".repeat(MAX_PROMPT_TEXT - 1));
     expect(instructions).not.toContain("NOTE_TAIL_NEVER_INJECTED");
   });
 
@@ -639,6 +641,85 @@ describe("instruction routing", () => {
     expect(provide({ threadId, projectId: "proj_personal" })).toContain(
       "[Docs file is unavailable]",
     );
+  });
+});
+
+describe("overflow instruction delivery", () => {
+  it("delivers the pool's overflow to a freshly bound thread as one visible, sentence-cut message", async () => {
+    const sends: Array<Record<string, unknown>> = [];
+    host.harness.inspection.sdk.stub(
+      "threads.send",
+      (async (args: Record<string, unknown>) => {
+        sends.push(args);
+        return {};
+      }) as never,
+    );
+
+    const personaId = await createPublishedPersona();
+    // Push the pool over the injection budget: one max-length prompt ending
+    // on a sentence, plus a tail prompt the budget has no room for.
+    await host.harness.behavior.callRpc("addPersonaPrompt", {
+      personaId,
+      type: "text",
+      text: `${"a".repeat(3498)}.`,
+    });
+    const tail = `${"b".repeat(200)}. Third sentence.`;
+    await host.harness.behavior.callRpc("addPersonaPrompt", {
+      personaId,
+      type: "text",
+      text: tail,
+    });
+    const threadId = dispatchThreadStart(personaId);
+
+    // The delivery is fire-and-forget off the dispatch hook.
+    await vi.waitFor(() => {
+      expect(sends).toHaveLength(1);
+    });
+
+    // Visible (no agent-only visibility), queued behind the running turn.
+    expect(sends[0]).toMatchObject({
+      threadId,
+      mode: "queue-if-active",
+      originPluginId: "personas",
+    });
+    const blocks = (sends[0] as {
+      input: Array<{ type: string; visibility?: string; text: string }>;
+    }).input;
+    expect(blocks[0]!.type).toBe("text");
+    expect(blocks[0]!.visibility).toBeUndefined();
+    expect(blocks[0]!.text).toContain("continued (1/1)");
+    expect(blocks[0]!.text).toContain(tail);
+
+    // The per-turn injection carries the head — the first prompt's sentence —
+    // but none of the tail prompt, which the delivered message now carries.
+    const provide = host.harness.registrations.instructionProvider!;
+    const instructions = provide({
+      threadId,
+      projectId: "proj_personal",
+    }) as string;
+    expect(instructions).toContain(`${"a".repeat(3498)}.…`);
+    expect(instructions).not.toContain("Third sentence.");
+
+    // The binding is once-per-thread: a second dispatch pass never re-delivers.
+    dispatchThreadStart(personaId, { threadId });
+    expect(sends).toHaveLength(1);
+  });
+
+  it("delivers nothing when the pool fits the injection budget", async () => {
+    const sends: unknown[] = [];
+    host.harness.inspection.sdk.stub(
+      "threads.send",
+      (async (args: unknown) => {
+        sends.push(args);
+        return {};
+      }) as never,
+    );
+
+    const personaId = await createPublishedPersona();
+    dispatchThreadStart(personaId);
+    // A beat for the fire-and-forget delivery to (not) act.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sends).toHaveLength(0);
   });
 });
 

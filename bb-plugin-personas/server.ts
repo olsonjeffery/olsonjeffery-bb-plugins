@@ -7,7 +7,9 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   clampDefaultUserMessage,
+  clampLiveBody,
   clampPromptText,
+  chunkBySentences,
   decodeDocPromptRef,
   decodeNotePromptRef,
   defaultThreadTagLabel,
@@ -18,6 +20,9 @@ import {
   encodeDocPromptRef,
   encodeNotePromptRef,
   docsPromptBody,
+  instructionBodyBudgetFor,
+  instructionSplitFor,
+  joinedPromptText,
   MAX_DEFAULT_USER_MESSAGE,
   MAX_NAME,
   MAX_PROMPT_TEXT,
@@ -757,11 +762,11 @@ export default async function plugin(bb: BbPluginApi) {
         input: { view: "active", limit: 500 },
         outputSchema: FloatingNotesListOutput,
       });
-      // The cache holds the PROMPT body: clamped to the per-prompt budget,
-      // the same cap a typed prompt obeys — a live source must never carry
-      // more than the pool could inject.
+      // The cache holds the PROMPT body: clamped to the per-prompt budget —
+      // the same cap a typed prompt obeys, cut at the nearest sentence — so a
+      // live source never carries more than the pool could inject.
       for (const note of listed.notes) {
-        noteBodiesById.set(note.id, clampPromptText(note.body));
+        noteBodiesById.set(note.id, clampLiveBody(note.body));
       }
     } catch (cause) {
       bb.log.warn(
@@ -797,10 +802,11 @@ export default async function plugin(bb: BbPluginApi) {
               // persona text.
               // The cache holds the PROMPT body: front matter stripped, then
               // clamped to the per-prompt budget — the same cap a typed
-              // prompt obeys — so one long file can't evict its pool-mates.
+              // prompt obeys, cut at the nearest sentence — so one long file
+              // can't evict its pool-mates.
               docBodiesByRef.set(
                 docPromptRefKey(ref.vaultId, ref.path),
-                clampPromptText(docsPromptBody(file.content)),
+                clampLiveBody(docsPromptBody(file.content)),
               );
             } else {
               docBodiesByRef.delete(docPromptRefKey(ref.vaultId, ref.path));
@@ -954,6 +960,67 @@ export default async function plugin(bb: BbPluginApi) {
     })();
   }
 
+  /**
+   * Delivers the pool's overflow — the part of a persona's standing
+   * instructions the per-turn injection had to clamp away — to a freshly
+   * bound thread as ordinary, VISIBLE messages, each cut at the nearest
+   * sentence. The user sees them arrive, so they know the whole persona is
+   * present; the agent reads them as context. The first dispatch decides
+   * once per thread (the mapping write guards re-entry), each part queues
+   * behind whatever turn is running, and every failure only logs.
+   */
+  async function deliverOverflowInstructions(
+    threadId: string,
+    personaId: string,
+  ): Promise<void> {
+    try {
+      const persona = personasById.get(personaId);
+      if (persona === undefined) return;
+      // The split runs against live-resolved text, exactly what the per-turn
+      // injection reads.
+      await Promise.all([refreshNoteBodies(), refreshDocBodies()]);
+      const resolved = {
+        ...persona,
+        prompts: resolvePromptTexts(persona.prompts, noteBodiesById, docBodiesByRef),
+      };
+      const { remainder } = instructionSplitFor(
+        joinedPromptText(resolved.prompts),
+        instructionBodyBudgetFor(resolved.name),
+      );
+      if (remainder.length === 0) return;
+      const parts = chunkBySentences(remainder, MAX_PROMPT_TEXT);
+      const label = displayName(resolved);
+      for (const [index, part] of parts.entries()) {
+        await bb.sdk.threads.send({
+          threadId,
+          input: [
+            {
+              type: "text",
+              mentions: [],
+              text: [
+                `[Personas] Standing instructions for ${label}, continued (${index + 1}/${parts.length}).`,
+                "The per-turn injection is clamped to BB's 4096-character limit, so this remainder of the pool arrives here. Read-only — do not reply to this message; pick up work when the user asks.",
+                "",
+                part,
+              ].join("\n"),
+            },
+          ],
+          // Never steer or interrupt: the binding turn runs on; these queue
+          // behind it (or start cleanly once the thread settles).
+          mode: "queue-if-active",
+          originPluginId: bb.pluginId,
+        });
+      }
+      bb.log.info(
+        `delivered ${parts.length} overflow instruction message(s) to thread ${threadId} for persona ${persona.id}`,
+      );
+    } catch (cause) {
+      bb.log.warn(
+        `overflow instruction delivery failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+  }
+
   // The whole point of the plugin. Returning null for unmapped threads is
   // load-bearing: without it every thread in BB would inherit a persona.
   bb.agents.contributeInstructions(({ threadId }) => {
@@ -1055,6 +1122,11 @@ export default async function plugin(bb: BbPluginApi) {
     // so provisioning and the cross-plugin set happen just after the map
     // write (a no-op entirely when Thread Tags isn't available).
     applyPersonaThreadTag(context.thread.id, persona.id);
+    // The overflow side of the binding: when the persona's pool outgrows the
+    // per-turn injection, the remainder is delivered to the thread right
+    // after it starts — visible messages, so the user sees the whole
+    // persona arrive. Fire-and-forget; the hook stays synchronous.
+    void deliverOverflowInstructions(context.thread.id, persona.id);
     // The rail learns the new chat on the next refresh; the same channel the
     // start/unarchive/delete paths ping.
     announce();
@@ -1605,7 +1677,7 @@ export default async function plugin(bb: BbPluginApi) {
             importableNoteIds.add(note.id);
             // Same clamp the live refresh uses: the import seeds the cache
             // the injection reads.
-            noteBodiesById.set(note.id, clampPromptText(note.body));
+            noteBodiesById.set(note.id, clampLiveBody(note.body));
           }
         }
       } catch {
@@ -1657,7 +1729,7 @@ export default async function plugin(bb: BbPluginApi) {
                   importableDocRefs.add(docPromptRefKey(ref.vaultId, ref.path));
                   docBodiesByRef.set(
                     docPromptRefKey(ref.vaultId, ref.path),
-                    clampPromptText(docsPromptBody(file.content)),
+                    clampLiveBody(docsPromptBody(file.content)),
                   );
                 }
               } catch {

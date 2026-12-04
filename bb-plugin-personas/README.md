@@ -113,10 +113,13 @@ own durable id independent of its display text.
 
 BB caps a persona's per-turn instructions at 4096 characters, so the pool
 obeys budgets: each prompt (typed or live) carries at most 3500 characters,
-and a pool whose joined text exceeds the injection budget gets its tail cut
-off in chats. The editor warns on the spot when that would happen — showing
-the pool's live character count against the budget — so a truncating pool is
-never silent.
+cut at the nearest sentence with an ellipsis marking the trim. When the
+pool's joined text exceeds the injection budget, chats still get the whole
+persona: the head injects per turn, and the remainder — cut at sentence
+boundaries — is delivered to the chat right after it starts as ordinary
+messages you can read, so nothing is silently lost. The editor warns on the
+spot with the split (pool size, per-turn budget, delivered remainder) so you
+can trim the pool to fit entirely in the per-turn injection.
 
 ### Attaching a Floating Note
 
