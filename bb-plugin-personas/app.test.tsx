@@ -10,7 +10,11 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { RenderSlotOptions } from "@get-bb/plugin-sdk/testing/app";
-import { EMOJIS } from "./personas";
+import {
+  EMOJIS,
+  instructionBodyBudgetFor,
+  joinedPromptText,
+} from "./personas";
 
 const PERSONA_WITH_CHATS = {
   id: "persona_1",
@@ -182,6 +186,44 @@ const PERSONA_WITH_BLANK_MESSAGE = {
   updatedAt: 0,
 };
 
+// One published persona whose pool overflows the injection budget: two text
+// prompts whose joined text passes the wrapper's leftover budget, so the
+// server would tail-clamp what chats receive. The editor must warn.
+const PERSONA_OVERFLOWING_POOL = {
+  id: "persona_9",
+  name: "Reviewer",
+  emoji: "🔍",
+  color: null,
+  prompts: [
+    {
+      id: "prompt_big",
+      personaId: "persona_9",
+      type: "text" as const,
+      text: "x".repeat(3500),
+      position: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    {
+      id: "prompt_second",
+      personaId: "persona_9",
+      type: "text" as const,
+      text: "y".repeat(302),
+      position: 1,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+  ],
+  providerId: "codex",
+  model: "gpt-5.5",
+  reasoningLevel: "medium" as const,
+  projectId: null,
+  defaultUserMessage: "",
+  status: "published" as const,
+  createdAt: 0,
+  updatedAt: 2,
+};
+
 const RAIL_PERSONAS = [
   {
     ...PERSONA_WITH_CHATS,
@@ -205,6 +247,7 @@ const PERSONAS_BY_ID: Record<
   | typeof PERSONA_WITH_MESSAGE
   | typeof PERSONA_WITH_BLANK_MESSAGE
   | typeof PERSONA_WITH_DOC
+  | typeof PERSONA_OVERFLOWING_POOL
 > = {
   persona_1: PERSONA_WITH_CHATS,
   persona_2: PERSONA_NO_CHATS,
@@ -213,6 +256,7 @@ const PERSONAS_BY_ID: Record<
   persona_6: PERSONA_WITH_MESSAGE,
   persona_7: PERSONA_WITH_BLANK_MESSAGE,
   persona_8: PERSONA_WITH_DOC,
+  persona_9: PERSONA_OVERFLOWING_POOL,
 };
 
 // The getPluginHealth RPC's self field: where this Personas install came
@@ -1303,6 +1347,31 @@ describe("personas nav panel", () => {
     });
 
     slot.lifecycle.unmount();
+  });
+
+  it("warns when the pool's live text overflows the injection budget, and stays quiet under it", async () => {
+    const panel = await loadPanel();
+
+    // persona_9's two prompts join past "Reviewer"'s budget: the same
+    // tail-clamp the server applies must be warned about in the editor.
+    const overflowing = renderSlot(panel, { subPath: "persona_9/edit" }, { rpc: RPC });
+    const budget = instructionBodyBudgetFor("Reviewer");
+    const joined = joinedPromptText(PERSONA_OVERFLOWING_POOL.prompts).length;
+    expect(joined).toBeGreaterThan(budget);
+    await overflowing.findByText(
+      new RegExp(
+        `This pool injects ${joined} characters of live text per turn, over the ${budget}-character budget`,
+      ),
+    );
+    overflowing.lifecycle.unmount();
+
+    // An ordinary pool (persona_1: one 30-character prompt) never warns.
+    const fits = renderSlot(panel, { subPath: "persona_1/edit" }, { rpc: RPC });
+    await fits.findByText("Prompt pool");
+    expect(
+      fits.queryByText(/over the \d+-character budget/),
+    ).toBeNull();
+    fits.lifecycle.unmount();
   });
 
   it("renders a doc entry as a live Docs reference: badged, never editable, only removable", async () => {

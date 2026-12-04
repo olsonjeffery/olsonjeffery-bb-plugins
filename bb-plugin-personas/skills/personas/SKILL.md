@@ -43,7 +43,16 @@ on every turn.
   entries pointing at the same note, are the user's to make and remove.
 - The joined pool text is injected into every turn of the persona's chats
   (`renderPersonaInstructions`), clamped to BB's 4096-character
-  instruction-contribution limit when the pool outgrows it.
+  instruction-contribution limit when the pool outgrows it. The clamp budget
+  is `instructionBodyBudgetFor(name)` — the limit minus the name-dependent
+  wrapper — and the EDITOR compares the wire pool's joined live text against
+  the same number, rendering an amber warning (counts included) when the
+  pool would truncate in chats. Lockstep is load-bearing: both call the
+  same helper.
+- Live bodies are clamped to MAX_PROMPT_TEXT (3500) at cache-read time —
+  refreshNoteBodies and refreshDocBodies (and both import seeding sites) —
+  so one long note or vault file can never carry more than a typed prompt
+  could, and can't silently evict its pool-mates from the injected text.
 - Databases from before the pool carry each persona's legacy single
   `instructions` column into one text prompt on the next start — once per
   persona, idempotent across restarts.
@@ -270,10 +279,10 @@ personas between BB instances:
   object carries `format: "bb-plugin-personas/v1"`, name, emoji, the chosen
   avatar color (or null = auto tint), status, provider/model/reasoning,
   Default User Message, and the prompts: text prompts verbatim, live prompts
-  as both their source's CURRENT content (verbatim snapshot, so the file is
-  self-contained) and the durable pointer — `noteId` for notes,
-  `vaultId` + `path` for docs — for re-linking. No ids, no timestamps, no
-  chat mappings, and `projectId` exports as null.
+  as both their source's current PROMPT BODY (the same clamped cache text
+  injection reads, so the file is self-contained) and the durable pointer —
+  `noteId` for notes, `vaultId` + `path` for docs — for re-linking. No ids,
+  no timestamps, no chat mappings, and `projectId` exports as null.
 - **Import** (`importPersonas` RPC) is additive and collision-safe: fresh
   persona/prompt ids, prompt order preserved (`position` = array index), and
   a taken name imports as "Name (NEW-IMPORT)", numbering up

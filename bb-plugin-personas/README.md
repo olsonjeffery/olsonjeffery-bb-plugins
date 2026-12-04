@@ -111,6 +111,13 @@ text box (up to 3500 characters) and click **+ Add** to put it in the pool.
 The pool is yours to curate: duplicates are allowed, and every entry keeps its
 own durable id independent of its display text.
 
+BB caps a persona's per-turn instructions at 4096 characters, so the pool
+obeys budgets: each prompt (typed or live) carries at most 3500 characters,
+and a pool whose joined text exceeds the injection budget gets its tail cut
+off in chats. The editor warns on the spot when that would happen — showing
+the pool's live character count against the budget — so a truncating pool is
+never silent.
+
 ### Attaching a Floating Note
 
 When the Floating Notes plugin is installed and enabled, the **+ Add** button
@@ -133,8 +140,9 @@ checked them. Each entry keeps the vault id and the file's path and reads the
 file's **current** content exactly like a note entry reads its note, so
 editing a document (by you or by an agent) updates every chat that receives
 it. A leading YAML front matter block — file metadata such as ids, tags, or
-colors, as note exports synced into vaults carry — is stripped: only the
-document body reaches the entry's display and the persona's chats. Docs
+colors, as note exports synced into vaults carry — is stripped, and the body
+is capped at 3500 characters like any typed prompt: only the document body,
+within budget, reaches the entry's display and the persona's chats. Docs
 entries can't be edited in the pool — only removed.
 
 While neither source plugin is available, the dropdown (and any Add-source

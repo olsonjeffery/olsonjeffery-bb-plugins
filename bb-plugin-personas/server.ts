@@ -757,7 +757,12 @@ export default async function plugin(bb: BbPluginApi) {
         input: { view: "active", limit: 500 },
         outputSchema: FloatingNotesListOutput,
       });
-      for (const note of listed.notes) noteBodiesById.set(note.id, note.body);
+      // The cache holds the PROMPT body: clamped to the per-prompt budget,
+      // the same cap a typed prompt obeys — a live source must never carry
+      // more than the pool could inject.
+      for (const note of listed.notes) {
+        noteBodiesById.set(note.id, clampPromptText(note.body));
+      }
     } catch (cause) {
       bb.log.warn(
         `note refresh failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -790,9 +795,12 @@ export default async function plugin(bb: BbPluginApi) {
               // The cache holds the prompt body: raw content minus any
               // leading front matter block, which is file metadata, not
               // persona text.
+              // The cache holds the PROMPT body: front matter stripped, then
+              // clamped to the per-prompt budget — the same cap a typed
+              // prompt obeys — so one long file can't evict its pool-mates.
               docBodiesByRef.set(
                 docPromptRefKey(ref.vaultId, ref.path),
-                docsPromptBody(file.content),
+                clampPromptText(docsPromptBody(file.content)),
               );
             } else {
               docBodiesByRef.delete(docPromptRefKey(ref.vaultId, ref.path));
@@ -1595,7 +1603,9 @@ export default async function plugin(bb: BbPluginApi) {
           });
           for (const note of listed.notes) {
             importableNoteIds.add(note.id);
-            noteBodiesById.set(note.id, note.body);
+            // Same clamp the live refresh uses: the import seeds the cache
+            // the injection reads.
+            noteBodiesById.set(note.id, clampPromptText(note.body));
           }
         }
       } catch {
@@ -1647,7 +1657,7 @@ export default async function plugin(bb: BbPluginApi) {
                   importableDocRefs.add(docPromptRefKey(ref.vaultId, ref.path));
                   docBodiesByRef.set(
                     docPromptRefKey(ref.vaultId, ref.path),
-                    docsPromptBody(file.content),
+                    clampPromptText(docsPromptBody(file.content)),
                   );
                 }
               } catch {

@@ -3,6 +3,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import plugin from "./server.js";
 import {
   defaultThreadTagLabel,
+  MAX_PROMPT_TEXT,
   threadTagColorHex,
 } from "./personas.js";
 import type { PluginHealthReport } from "./plugin-health.js";
@@ -534,6 +535,68 @@ describe("instruction routing", () => {
       "Ask the user what GitHub Issue URL they would like to work from.",
     );
     expect(instructions).not.toContain("kind: note");
+  });
+
+  it("clamps a Docs file's live body to the per-prompt budget at the cache", async () => {
+    // A typed prompt can't exceed 3500 characters; a live source must never
+    // carry more than that either — otherwise one long document eats the
+    // whole injection budget and silently evicts its pool-mates.
+    const longBody = `${"a".repeat(MAX_PROMPT_TEXT + 500)}TAIL_NEVER_INJECTED`;
+    stubCrossPluginRpc({
+      "simple-notes:readNote": () => ({
+        content: longBody,
+        contentEncoding: "utf8",
+      }),
+    });
+    const personaId = await createPublishedPersona();
+    await host.harness.behavior.callRpc("addPersonaPrompt", {
+      personaId,
+      type: "doc",
+      vaultId: "personal",
+      path: "specs/long.md",
+    });
+    const threadId = dispatchThreadStart(personaId);
+
+    const { persona } = (await host.harness.behavior.callRpc("getPersona", {
+      personaId,
+    })) as { persona: { prompts: { type: string; text: string }[] } };
+    const entry = persona!.prompts.find((prompt) => prompt.type === "doc")!;
+    expect(entry.text.length).toBe(MAX_PROMPT_TEXT);
+    expect(entry.text.endsWith("TAIL_NEVER_INJECTED")).toBe(false);
+
+    const provide = host.harness.registrations.instructionProvider!;
+    const instructions = provide({ threadId, projectId: "proj_personal" });
+    expect(instructions).toContain("a".repeat(MAX_PROMPT_TEXT));
+    expect(instructions).not.toContain("TAIL_NEVER_INJECTED");
+  });
+
+  it("clamps a Floating Note's live body to the per-prompt budget at the cache", async () => {
+    const longBody = `${"b".repeat(MAX_PROMPT_TEXT + 500)}NOTE_TAIL_NEVER_INJECTED`;
+    stubCrossPluginRpc({
+      "floating-notes:listNotes": () => ({
+        notes: [makeFloatingNote({ id: "note_long", body: longBody })],
+        tags: [],
+        counts: { active: 1, trashed: 0 },
+      }),
+    });
+    const personaId = await createPublishedPersona();
+    await host.harness.behavior.callRpc("addPersonaPrompt", {
+      personaId,
+      type: "note",
+      noteId: "note_long",
+    });
+    const threadId = dispatchThreadStart(personaId);
+
+    const { persona } = (await host.harness.behavior.callRpc("getPersona", {
+      personaId,
+    })) as { persona: { prompts: { type: string; text: string }[] } };
+    const entry = persona!.prompts.find((prompt) => prompt.type === "note")!;
+    expect(entry.text.length).toBe(MAX_PROMPT_TEXT);
+
+    const provide = host.harness.registrations.instructionProvider!;
+    const instructions = provide({ threadId, projectId: "proj_personal" });
+    expect(instructions).toContain("b".repeat(MAX_PROMPT_TEXT));
+    expect(instructions).not.toContain("NOTE_TAIL_NEVER_INJECTED");
   });
 
   it("contributes the unavailable marker when the Docs file can't be read", async () => {

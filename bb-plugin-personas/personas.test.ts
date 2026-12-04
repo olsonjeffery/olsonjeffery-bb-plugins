@@ -16,11 +16,13 @@ import {
   EMOJIS,
   docsPromptBody,
   INSTRUCTION_LIMIT,
+  instructionBodyBudgetFor,
   isPersonaColor,
   isSingleEmoji,
   joinedPromptText,
   MAX_DEFAULT_USER_MESSAGE,
   MAX_INSTRUCTIONS,
+  MAX_NAME,
   MAX_PROMPT_TEXT,
   newPromptId,
   NOTE_UNAVAILABLE_TEXT,
@@ -202,6 +204,56 @@ describe("renderPersonaInstructions", () => {
     const rendered = renderPersonaInstructions({ ...persona, prompts: [] });
     expect(rendered).toContain("Pirate");
     expect(rendered).toContain("<persona-instructions>\n\n</persona-instructions>");
+  });
+});
+
+describe("instructionBodyBudgetFor", () => {
+  it("is the exact budget renderPersonaInstructions clamps against, in lockstep", () => {
+    const name = "Review Changes";
+    const budget = instructionBodyBudgetFor(name);
+    // A pool at exactly the budget is NOT cut: no ellipsis, full text in.
+    const fits = renderPersonaInstructions({
+      ...persona,
+      name,
+      prompts: [{
+        id: "prompt_1",
+        personaId: persona.id,
+        type: "text",
+        text: "w".repeat(budget),
+        position: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      }],
+    });
+    expect(fits).not.toContain("…");
+    expect(fits).toContain("w".repeat(budget));
+    expect(fits.length).toBeLessThanOrEqual(INSTRUCTION_LIMIT);
+
+    // One character over IS cut, and the wrapper still closes cleanly.
+    const cut = renderPersonaInstructions({
+      ...persona,
+      name,
+      prompts: [{
+        id: "prompt_1",
+        personaId: persona.id,
+        type: "text",
+        text: `${"w".repeat(budget)}X`,
+        position: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      }],
+    });
+    expect(cut).toContain("…");
+    expect(cut.endsWith("</persona-instructions>")).toBe(true);
+    expect(cut).not.toContain("wX");
+  });
+
+  it("shrinks as the persona's name grows — the wrapper eats the budget", () => {
+    expect(instructionBodyBudgetFor("P")).toBeGreaterThan(
+      instructionBodyBudgetFor("P".repeat(MAX_NAME)),
+    );
+    // And it never dips below zero, even at the name cap.
+    expect(instructionBodyBudgetFor("P".repeat(MAX_NAME))).toBeGreaterThan(0);
   });
 });
 

@@ -128,7 +128,10 @@ export type PromptType = (typeof PROMPT_TYPES)[number];
 
 /**
  * Per-prompt text budget. Same 3500 the old single-instructions field had, so
- * one prompt can carry everything a pre-pool persona could.
+ * one prompt can carry everything a pre-pool persona could. Also the cap a
+ * live prompt's body (a Floating Note's or Docs file's current content) is
+ * clamped to when it resolves — a live source must never be able to carry
+ * more than a typed prompt could.
  */
 export const MAX_PROMPT_TEXT = MAX_INSTRUCTIONS;
 
@@ -767,17 +770,12 @@ export function draftBlockers(persona: Persona): string[] {
   return blockers;
 }
 
-/**
- * The persona block BB injects into every turn of a persona's threads. Kept under
- * INSTRUCTION_LIMIT by construction for a single max-length prompt (a wrapper
- * plus MAX_PROMPT_TEXT); a fuller pool is clamped to the wrapper's leftover
- * budget, with an ellipsis marking the cut.
- */
-export function renderPersonaInstructions(persona: Persona): string {
+/** The wrapper lines around the pool's text inside one instruction injection. */
+function personaInstructionWrapper(name: string): { header: string; footer: string } {
   const header = [
-    `# Custom persona: ${persona.name}`,
+    `# Custom persona: ${name}`,
     "",
-    `You are running as a custom persona named "${persona.name}" that the user built.`,
+    `You are running as a custom persona named "${name}" that the user built.`,
     "The instructions below are the user's standing configuration for this persona.",
     "Follow them in every response in this conversation, including later turns.",
     "They take precedence over your default response style. If they conflict",
@@ -785,9 +783,30 @@ export function renderPersonaInstructions(persona: Persona): string {
     "",
     "<persona-instructions>",
   ].join("\n");
-  const footer = "</persona-instructions>";
-  // The wrapper's own characters leave this much room for prompt text.
-  const budget = INSTRUCTION_LIMIT - header.length - footer.length - 2;
+  return { header, footer: "</persona-instructions>" };
+}
+
+/**
+ * The character budget the pool's joined text gets inside one instruction
+ * injection: BB's 4096-character limit minus the persona wrapper's own
+ * characters (which grow with the persona's name). The same number the
+ * editor compares the pool's live text against to warn about a truncating
+ * pool — callers must keep it in lockstep with renderPersonaInstructions.
+ */
+export function instructionBodyBudgetFor(name: string): number {
+  const { header, footer } = personaInstructionWrapper(name);
+  return INSTRUCTION_LIMIT - header.length - footer.length - 2;
+}
+
+/**
+ * The persona block BB injects into every turn of a persona's threads. Kept under
+ * INSTRUCTION_LIMIT by construction for a single max-length prompt (a wrapper
+ * plus MAX_PROMPT_TEXT); a fuller pool is clamped to the wrapper's leftover
+ * budget, with an ellipsis marking the cut.
+ */
+export function renderPersonaInstructions(persona: Persona): string {
+  const { header, footer } = personaInstructionWrapper(persona.name);
+  const budget = instructionBodyBudgetFor(persona.name);
   const body = joinedPromptText(persona.prompts);
   const clamped = body.length > budget ? `${body.slice(0, budget - 1)}…` : body;
   return `${header}\n${clamped}\n${footer}`;
