@@ -53,10 +53,12 @@ on every turn.
   write, once per thread via the mapping guard) resolves live text, chunks
   the remainder at sentence boundaries (`chunkBySentences`, max
   MAX_PROMPT_TEXT), and `bb.sdk.threads.send`s each part with mode
-  "queue-if-active" + originPluginId — ordinary visible messages headed
+  "steer-if-active" + originPluginId — ordinary visible messages headed
   "[Personas] Standing instructions for X, continued (i/n)" with a
-  do-not-reply note. The user sees the whole persona arrive; the agent reads
-  it as context. Every failure only logs.
+  do-not-reply note, STEERED into the turn that is kicking off (or starting
+  one when the thread has already settled), never parked in the queue. The
+  user sees the whole persona arrive; the agent reads it as context within
+  the first turn. Every failure only logs.
 - The EDITOR compares the wire pool's joined live text against the budget
   with the same `instructionSplitFor` helper, rendering an amber warning
   (pool size, budget, remainder size) that says the remainder arrives

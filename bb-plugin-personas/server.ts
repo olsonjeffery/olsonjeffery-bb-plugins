@@ -966,8 +966,10 @@ export default async function plugin(bb: BbPluginApi) {
    * bound thread as ordinary, VISIBLE messages, each cut at the nearest
    * sentence. The user sees them arrive, so they know the whole persona is
    * present; the agent reads them as context. The first dispatch decides
-   * once per thread (the mapping write guards re-entry), each part queues
-   * behind whatever turn is running, and every failure only logs.
+   * once per thread (the mapping write guards re-entry), each part STEERS
+   * into whatever turn is running — the binding turn is still kicking off,
+   * so the remainder lands in it immediately rather than sitting in the
+   * queue — and every failure only logs.
    */
   async function deliverOverflowInstructions(
     threadId: string,
@@ -1005,9 +1007,10 @@ export default async function plugin(bb: BbPluginApi) {
               ].join("\n"),
             },
           ],
-          // Never steer or interrupt: the binding turn runs on; these queue
-          // behind it (or start cleanly once the thread settles).
-          mode: "queue-if-active",
+          // ASAP, not parked in the queue: the parts steer into the turn
+          // that is kicking off (or start one when the thread has already
+          // settled), so the agent reads the full pool within the first turn.
+          mode: "steer-if-active",
           originPluginId: bb.pluginId,
         });
       }

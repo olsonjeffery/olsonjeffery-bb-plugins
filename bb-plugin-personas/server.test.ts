@@ -645,7 +645,7 @@ describe("instruction routing", () => {
 });
 
 describe("overflow instruction delivery", () => {
-  it("delivers the pool's overflow to a freshly bound thread as one visible, sentence-cut message", async () => {
+  it("steers the pool's overflow into the freshly bound thread's first turn as one visible, sentence-cut message", async () => {
     const sends: Array<Record<string, unknown>> = [];
     host.harness.inspection.sdk.stub(
       "threads.send",
@@ -676,10 +676,11 @@ describe("overflow instruction delivery", () => {
       expect(sends).toHaveLength(1);
     });
 
-    // Visible (no agent-only visibility), queued behind the running turn.
+    // Visible (no agent-only visibility), steered into the running turn —
+    // sent ASAP, never parked in the queue.
     expect(sends[0]).toMatchObject({
       threadId,
-      mode: "queue-if-active",
+      mode: "steer-if-active",
       originPluginId: "personas",
     });
     const blocks = (sends[0] as {
