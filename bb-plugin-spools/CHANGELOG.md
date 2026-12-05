@@ -4,6 +4,22 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.16.1 — 2026-11-16
+
+### Changed
+- **The @-menu's create pick always sorts last.** bb ranks mention rows by how
+  their title matches the query (exact > prefix > substring > none), and the
+  create pick's title used to BE the typed query — always an exact match, so
+  it jumped to the top. Its row text is now query-free ("Create a new spool"
+  with a static subtitle), so it ranks `none` against our always-matching
+  spool rows and sits strictly last — the row the up-arrow wrap from the
+  search input reaches first.
+- **The inserted pill still shows the promised name.** The name rides the
+  item id (as before); an app-wide label fixup re-labels the create pill in
+  the composer draft to the decoded spool name the moment it lands
+  (rebasing neighboring pill ranges), so the message carries
+  `@<the spool name>` rather than the row's static text.
+
 ## 0.16.0 — 2026-11-16
 
 ### Added

@@ -325,8 +325,12 @@ The composer's @-mention menu gains a **Spools** provider (server-side, so every
 composer — new-thread, thread, steering — offers it): typing `@` lists the live
 spools (title + member count) and one extra pick — the typed query as a **new
 spool** (`Create a New Spool` when nothing is typed; hidden when the query
-already names a spool exactly). Picking inserts a **spool pill** (`@<title>`,
-owned by the Spools plugin) into the draft.
+already names a spool exactly). The create row's text is deliberately
+query-free — bb ranks mention rows by title match, so a query-free row always
+sorts strictly LAST (the row the up-arrow wrap from the search input reaches
+first) — and an app-wide label fixup re-labels the inserted pill to the
+promised name. Picking inserts a **spool pill** (`@<the spool name>`, owned
+by the Spools plugin) into the draft.
 
 - **Consumption is the server's `message.dispatch` checkpoint** — every way a
   message reaches the agent: a thread's first message, a follow-up, a steer, a

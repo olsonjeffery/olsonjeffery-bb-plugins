@@ -203,3 +203,106 @@ describe("seed bus", () => {
     unsubscribe();
   });
 });
+
+describe("create-pill label fixup", () => {
+  it("re-labels the create pill to the promised name and rebases neighbors", async () => {
+    const { fixupCreatePillLabels } = await import("./SpoolComposerPill");
+    // Draft: a create pill then a second pill after it. The @ trigger sits
+    // OUTSIDE the mention range: the pill's span is its label text only.
+    const draft = {
+      text: "hey @Create a new spool and @Build Fix",
+      mentions: [
+        {
+          kind: "plugin" as const,
+          pluginId: "spools",
+          provider: "spool",
+          id: "new:Fix%20the%20build",
+          label: "Create a new spool",
+          from: 5,
+          to: 23,
+        },
+        {
+          kind: "plugin" as const,
+          pluginId: "spools",
+          provider: "spool",
+          id: "s:spool_a",
+          label: "Build Fix",
+          from: 29,
+          to: 38,
+        },
+      ],
+      attachments: [],
+    } as unknown as pluginSdk.ComposerDraftSnapshot;
+
+    const next = fixupCreatePillLabels(draft)!;
+    // The create pill's label shrinks 18 → 13 characters: "Fix the build".
+    expect(next.text).toBe("hey @Fix the build and @Build Fix");
+    expect(next.mentions![0]).toMatchObject({
+      label: "Fix the build",
+      from: 5,
+      to: 18,
+    });
+    // The later pill shifts by the label delta (-5).
+    expect(next.mentions![1]).toMatchObject({ from: 24, to: 33 });
+  });
+
+  it("is a no-op for drafts with no stale create pill", async () => {
+    const { fixupCreatePillLabels } = await import("./SpoolComposerPill");
+    const draft = {
+      text: "@Build Fix",
+      mentions: [
+        {
+          kind: "plugin" as const,
+          pluginId: "spools",
+          provider: "spool",
+          id: "s:spool_a",
+          label: "Build Fix",
+          from: 0,
+          to: 10,
+        },
+      ],
+      attachments: [],
+    } as unknown as pluginSdk.ComposerDraftSnapshot;
+    expect(fixupCreatePillLabels(draft)).toBeNull();
+  });
+
+  it("fixes the live composer draft through the seeder overlay", async () => {
+    const insert = vi.fn();
+    const replace = vi.fn();
+    let draft = {
+      text: "@Create a new spool",
+      mentions: [
+        {
+          kind: "plugin",
+          pluginId: "spools",
+          provider: "spool",
+          id: "new:Ideation%20queue",
+          label: "Create a new spool",
+          from: 1,
+          to: 19,
+        },
+      ],
+      attachments: [],
+    } as unknown as pluginSdk.ComposerDraftSnapshot;
+    const composer = {
+      scope: { kind: "new-thread", projectId: "proj_a" },
+      isEmpty: false,
+      get draft() {
+        return draft;
+      },
+      insert,
+      replace: (next: unknown) => {
+        replace(next);
+        draft = next as typeof draft;
+      },
+    } as unknown as pluginSdk.PluginComposerApi;
+    vi.spyOn(pluginSdk, "useComposers").mockReturnValue([composer]);
+    render(createElement(SpoolPillSeeder));
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    expect(draft.text).toBe("@Ideation queue");
+    expect(draft.mentions[0]).toMatchObject({ label: "Ideation queue" });
+    // Settled: a settled label is never rewritten again.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+});

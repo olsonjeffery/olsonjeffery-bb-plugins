@@ -9,12 +9,16 @@ import {
 import {
   consumeSpoolPill,
   firstSpoolPill,
-  normalizeSpoolItemId,
-  spoolItemIdForName,
-  spoolNameFromItemId,
   type ServerSpool,
   type SpoolIndex,
 } from "./spools-server";
+import {
+  SPOOL_CREATE_ROW_SUBTITLE,
+  SPOOL_CREATE_ROW_TITLE,
+  normalizeSpoolItemId,
+  spoolItemIdForName,
+  spoolNameFromItemId,
+} from "./spool-pill-ids";
 
 const PLUGIN_ID = SPOOLS_PLUGIN_ID;
 
@@ -131,6 +135,14 @@ describe("item id encoding", () => {
 
   it("returns null for non-create ids", () => {
     expect(spoolNameFromItemId("s:spool_1")).toBeNull();
+  });
+
+  it("keeps the create pick's row text free of the query — always ranked last", () => {
+    // The host ranks menu rows by title match (exact > prefix > substring >
+    // none); our spool rows always match, so a query-free row can never rank
+    // above them.
+    expect(SPOOL_CREATE_ROW_TITLE).not.toContain("hel");
+    expect(SPOOL_CREATE_ROW_SUBTITLE).not.toContain("hel");
   });
 
   it("normalizes the provider namespace off the item id", () => {

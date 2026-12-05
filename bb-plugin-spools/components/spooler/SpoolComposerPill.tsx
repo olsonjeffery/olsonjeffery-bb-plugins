@@ -20,11 +20,20 @@ import {
   useComposers,
   useRealtime,
   useSdk,
+  type ComposerDraftReplacement,
+  type ComposerDraftSnapshot,
+  type ComposerMention,
   type ExperimentalThreadContextSegmentProps,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import { SPOOLS_CHANNEL, SPOOLS_PLUGIN_ID } from "./spoolStore";
+import {
+  SPOOL_CREATE_ROW_TITLE,
+  SPOOL_MENTION_PROVIDER_ID,
+  SPOOL_NEW_PREFIX,
+  spoolNameFromItemId,
+} from "@/lib/spool-pill-ids";
 import {
   clearSpoolSeed,
   getSpoolSeed,
@@ -150,6 +159,94 @@ function composerProjectId(composer: PluginComposerApi): string | null {
   return composer.scope.kind === "new-thread" ? composer.scope.projectId : null;
 }
 
+/* — The create pill's label fixup ———————————————————————————————— */
+
+function isOurCreatePill(mention: ComposerMention): boolean {
+  return (
+    mention.kind === "plugin" &&
+    mention.pluginId === SPOOLS_PLUGIN_ID &&
+    mention.provider === SPOOL_MENTION_PROVIDER_ID &&
+    typeof mention.id === "string" &&
+    mention.id.startsWith(SPOOL_NEW_PREFIX)
+  );
+}
+
+/**
+ * The @-menu's create pick carries a query-free row title (it must rank last
+ * in the menu), but the pill it inserts should read the promised spool NAME.
+ * This builds the replacement that re-labels every create pill from the name
+ * encoded in its item id: the pill's text span is rewritten and every
+ * mention's range shifts by however much the surrounding pills moved (ranges
+ * never overlap, so one pill's delta never cuts through another).
+ */
+export function fixupCreatePillLabels(
+  draft: ComposerDraftSnapshot,
+): ComposerDraftReplacement | null {
+  const changes = draft.mentions.flatMap((mention) => {
+    if (!isOurCreatePill(mention)) return [];
+    const name = spoolNameFromItemId(
+      (mention as Extract<ComposerMention, { kind: "plugin" }>).id,
+    )?.trim();
+    if (!name || mention.label === name) return [];
+    return [{ from: mention.from, to: mention.to, label: name }];
+  });
+  if (changes.length === 0) return null;
+
+  let text = draft.text;
+  for (const change of [...changes].sort((a, b) => b.from - a.from)) {
+    text = text.slice(0, change.from) + change.label + text.slice(change.to);
+  }
+  const shiftBefore = (offset: number): number =>
+    changes
+      .filter((change) => change.to <= offset)
+      .reduce((sum, change) => sum + (change.label.length - (change.to - change.from)), 0);
+  const mentions = draft.mentions.map((mention) => {
+    const change = changes.find(
+      (candidate) =>
+        candidate.from === mention.from && candidate.to === mention.to,
+    );
+    if (change) {
+      return {
+        ...mention,
+        label: change.label,
+        to: mention.to + (change.label.length - (change.to - change.from)),
+      };
+    }
+    const shift = shiftBefore(mention.from);
+    return { ...mention, from: mention.from + shift, to: mention.to + shift };
+  });
+  return { text, mentions };
+}
+
+function draftSignature(composers: readonly PluginComposerApi[]): string {
+  return composers
+    .map((composer) =>
+      [
+        composer.key,
+        composer.draft.text,
+        composer.draft.mentions
+          .map((mention) => `${mention.from}:${mention.label}`)
+          .join("\u0000"),
+      ].join("\u0001"),
+    )
+    .join("\u0002");
+}
+
+/**
+ * Re-label create pills whenever a composer draft changes. Reading the
+ * drafts during render subscribes this component to them; the replacement
+ * fires once per stale label (a fixed label makes the next pass a no-op).
+ */
+function useCreatePillLabelFixup(composers: readonly PluginComposerApi[]): void {
+  const signature = draftSignature(composers);
+  useEffect(() => {
+    for (const composer of composers) {
+      const next = fixupCreatePillLabels(composer.draft);
+      if (next) composer.replace(next);
+    }
+  }, [composers, signature]);
+}
+
 /**
  * Consume one seed: wait (up to ~3s) for the new-thread composer to mount,
  * then insert the spool pill at its draft's end — only into an EMPTY draft,
@@ -159,6 +256,7 @@ function composerProjectId(composer: PluginComposerApi): string | null {
 export function SpoolPillSeeder() {
   const seed = useSyncExternalStore(subscribeSpoolSeed, getSpoolSeed);
   const composers = useComposers();
+  useCreatePillLabelFixup(composers);
   useEffect(() => {
     if (!seed) return;
     let cancelled = false;
