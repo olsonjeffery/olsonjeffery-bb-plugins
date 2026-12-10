@@ -1,0 +1,774 @@
+// bb-plugin-outcomes — the Outcomes server: the Outcome library, the
+// execution engine's SDK wiring, the trigger system, the RPC contract, and
+// the `bb outcomes` CLI.
+//
+// The library is free-standing persistable data: one rich JSON blob per
+// Outcome in the plugin's kv storage. The Basic SystemOne plugin owns the
+// decision-model designation and the DMQL question library — this plugin
+// adopts both over RPC and never stores credentials of its own.
+
+import { z } from "zod";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { rpcContract } from "./contract.js";
+import {
+  isJsonObject,
+  normalizeOutcome,
+  newId,
+  OutcomeError,
+  type JsonObject,
+  type Outcome,
+  type OutcomeInput,
+} from "./outcomes.js";
+import {
+  collectInputs,
+  executeOutcome,
+  runBashCommand,
+  type CorpusBlock,
+  type EngineDeps,
+  type RunRecord,
+  type SideEffectResult,
+} from "./engine.js";
+import {
+  outcomeHasRuleFor,
+  rulesMatchingKind,
+  triggerCause,
+  TriggerCooldown,
+  type TriggerSnapshot,
+} from "./triggers.js";
+import { buildOutcomesCli } from "./cli.js";
+
+const OUTCOME_KEY = "outcome:";
+const RUN_KEY = "run:";
+
+// ---- Loose schemas for the plugins Outcomes depends on ----------------------
+
+const systemoneStatusOutput = z.object({
+  enabled: z.boolean(),
+  disabledReason: z.string().nullable().optional(),
+}).passthrough();
+
+const systemoneDmqlGetOutput = z.object({
+  entry: z
+    .object({ kind: z.string() })
+    .passthrough()
+    .nullable(),
+  gaps: z.array(z.string()),
+}).passthrough();
+
+const systemoneDmqlRunOutput = z.object({
+  request: z.record(z.string(), z.unknown()),
+  response: z.record(z.string(), z.unknown()),
+}).passthrough();
+
+const systemoneDmqlListOutput = z.object({
+  entries: z.array(
+    z.object({
+      uniqueName: z.string(),
+      kind: z.string(),
+      instruction: z.string(),
+      gapNames: z.array(z.string()),
+    }).passthrough(),
+  ),
+}).passthrough();
+
+const docsReadOutput = z.object({ content: z.string().optional() }).passthrough();
+
+const gitDiffOutput = z.object({}).passthrough();
+
+const gitStatusOutput = z.record(z.string(), z.unknown());
+
+const prListOutput = z.record(z.string(), z.unknown());
+
+export default async function plugin(bb: BbPluginApi) {
+  bb.log.info("loading");
+
+  const settings = bb.settings.define({
+    autoTriggersEnabled: {
+      type: "boolean",
+      label: "Auto-triggers enabled",
+      default: false,
+    },
+    triggerCooldownMs: {
+      type: "number",
+      label: "Trigger cooldown (ms)",
+      default: 30_000,
+    },
+    bashTimeoutMs: {
+      type: "number",
+      label: "Bash side-effect timeout (ms)",
+      default: 60_000,
+    },
+    bashRetries: {
+      type: "number",
+      label: "Bash side-effect retries",
+      default: 1,
+    },
+  });
+
+  const readEngineSettings = async () => {
+    const values = await settings.get();
+    return {
+      bashTimeoutMs: typeof values.bashTimeoutMs === "number" ? values.bashTimeoutMs : 60_000,
+      bashRetries: typeof values.bashRetries === "number" ? values.bashRetries : 1,
+      autoTriggersEnabled: values.autoTriggersEnabled === true,
+      triggerCooldownMs:
+        typeof values.triggerCooldownMs === "number" && values.triggerCooldownMs >= 1000
+          ? values.triggerCooldownMs
+          : 30_000,
+    };
+  };
+
+  // ---- The Outcome library -------------------------------------------------
+
+  const readOutcome = async (id: string): Promise<Outcome | null> => {
+    const stored = await bb.storage.kv.get<Outcome>(`${OUTCOME_KEY}${id}`);
+    return stored ?? null;
+  };
+  const listOutcomes = async (): Promise<Outcome[]> => {
+    const rows = await bb.storage.kv.list(OUTCOME_KEY);
+    return rows.map((row) => row.value as Outcome).sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const saveOutcome = async (input: OutcomeInput): Promise<string> => {
+    const now = Date.now();
+    const existing = await readOutcome(input.id);
+    const outcome = normalizeOutcome(input, now, existing?.createdAt);
+    await bb.storage.kv.set(`${OUTCOME_KEY}${outcome.id}`, outcome);
+    bb.log.info(`saved outcome ${outcome.id} ("${outcome.name}")`);
+    return outcome.id;
+  };
+  const deleteOutcome = async (id: string): Promise<boolean> => {
+    const existing = await readOutcome(id);
+    if (existing === null) return false;
+    await bb.storage.kv.delete(`${OUTCOME_KEY}${id}`);
+    bb.log.info(`deleted outcome ${id}`);
+    return true;
+  };
+
+  // ---- The engine's SDK wiring --------------------------------------------
+
+  async function callSystemone<T>(method: string, input: unknown, output: z.ZodType<T>): Promise<T> {
+    return bb.sdk.plugins.callRpc({
+      pluginId: "basic-systemone",
+      method,
+      input: input as never,
+      outputSchema: output,
+    });
+  }
+
+  async function threadEnvironment(threadId: string): Promise<string | null> {
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      return thread.environmentId ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Walk the timeline tree, collecting conversation text and tool calls. */
+  function walkTimeline(
+    rows: readonly unknown[],
+    conversation: string[],
+    toolCalls: Array<{ toolName: string; args: string; output: string; at: number }>,
+    everything: string[],
+  ): void {
+    for (const row of rows) {
+      if (!isJsonObject(row)) continue;
+      if (row["kind"] === "conversation" && typeof row["text"] === "string") {
+        const role = typeof row["role"] === "string" ? row["role"] : "unknown";
+        conversation.push(`${role}: ${row["text"]}`);
+        everything.push(row["text"]);
+      }
+      if (
+        row["kind"] === "work" &&
+        row["workKind"] === "tool" &&
+        typeof row["toolName"] === "string"
+      ) {
+        toolCalls.push({
+          toolName: row["toolName"],
+          args: JSON.stringify(row["toolArgs"] ?? {}).slice(0, 2_000),
+          output:
+            typeof row["output"] === "string" ? row["output"].slice(0, 6_000) : "",
+          at: typeof row["createdAt"] === "number" ? row["createdAt"] : 0,
+        });
+        everything.push(row["toolName"]);
+        everything.push(JSON.stringify(row["toolArgs"] ?? {}));
+      }
+      if (Array.isArray(row["children"])) {
+        walkTimeline(row["children"] as unknown[], conversation, toolCalls, everything);
+      }
+    }
+  }
+
+  const deps: EngineDeps = {
+    dmqlGet: async (uniqueName) =>
+      callSystemone("dmqlGet", { uniqueName }, systemoneDmqlGetOutput),
+    dmqlRun: async (input) =>
+      callSystemone("dmqlRun", input, systemoneDmqlRunOutput),
+    docsRead: async (vaultId, path) => {
+      const read = await bb.sdk.plugins.callRpc({
+        pluginId: "docs",
+        method: "readDocument",
+        input: { vaultId, path },
+        outputSchema: docsReadOutput,
+      });
+      return read.content ?? "";
+    },
+    gitDiff: async (environmentId, mergeBaseBranch) => {
+      const target =
+        mergeBaseBranch !== undefined
+          ? { type: "all", mergeBaseBranch }
+          : { type: "uncommitted" };
+      const read = await bb.sdk.plugins.callRpc<Record<string, unknown>>({
+        pluginId: "bb--git",
+        method: "diff",
+        input: { environmentId, target },
+        outputSchema: gitDiffOutput as never,
+      });
+      const parts: string[] = [];
+      if (typeof read["shortstat"] === "string" && read["shortstat"].trim() !== "") {
+        parts.push(read["shortstat"] as string);
+      }
+      if (typeof read["diff"] === "string" && read["diff"] !== "") {
+        parts.push(read["diff"].slice(0, 20_000));
+      }
+      if (typeof read["error"] === "string") parts.push(`git: ${read["error"]}`);
+      return parts.join("\n\n") || "(no source changes)";
+    },
+    githubContext: async (environmentId) => {
+      const parts: string[] = [];
+      try {
+        const status = await bb.sdk.plugins.callRpc({
+          pluginId: "bb--git",
+          method: "status",
+          input: { keys: [environmentId] },
+          outputSchema: gitStatusOutput as never,
+        });
+        const entry = status[environmentId];
+        if (isJsonObject(entry) && isJsonObject(entry["workspace"])) {
+          const workspace = entry["workspace"] as JsonObject;
+          const checkout = workspace["checkout"];
+          if (isJsonObject(checkout)) {
+            if (typeof checkout["branchName"] === "string") {
+              parts.push(`branch: ${checkout["branchName"]}`);
+            }
+            if (typeof checkout["headSha"] === "string") parts.push(`head: ${checkout["headSha"]}`);
+          }
+        }
+      } catch (cause) {
+        bb.log.debug(`git status unavailable for ${environmentId}: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      try {
+        const prs = await bb.sdk.plugins.callRpc({
+          pluginId: "bb--github-pr-status",
+          method: "pullRequests",
+          input: { keys: [environmentId] },
+          outputSchema: prListOutput as never,
+        });
+        const entry = prs[environmentId];
+        if (isJsonObject(entry) && isJsonObject(entry["pullRequest"])) {
+          const pr = entry["pullRequest"] as NonNullable<PrStatusOutput["pullRequest"]>;
+          parts.push(
+            `pull request: #${pr.number ?? "?"} "${pr.title ?? ""}" (${pr.state ?? "?"}) ${pr.url ?? ""}`,
+          );
+        }
+      } catch {
+        // The GitHub PR Status plugin is optional.
+      }
+      return parts.length === 0 ? "(no branch/PR metadata available for this thread's environment)" : parts.join("\n");
+    },
+    timelineCorpus: async (threadId) => {
+      const timeline = await bb.sdk.threads.timeline({ threadId });
+      const conversation: string[] = [];
+      const toolCalls: Array<{ toolName: string; args: string; output: string; at: number }> = [];
+      const everything: string[] = [];
+      walkTimeline((timeline as { rows?: unknown[] }).rows ?? [], conversation, toolCalls, everything);
+      const wholePrompt = conversation.join("\n\n");
+      const lastAnswer = [...conversation].reverse().find((line) => line.startsWith("assistant: ")) ?? "";
+      return {
+        wholePrompt,
+        lastAnswer: lastAnswer.replace(/^assistant: /, ""),
+        toolCalls: toolCalls.sort((a, b) => a.at - b.at),
+        allText: everything.join("\n"),
+      };
+    },
+    headState: async (threadId) => {
+      try {
+        const head = await bb.sdk.threads.experimental_headState({ threadId });
+        const usage = (head as { contextWindowUsage?: { usedTokens?: unknown; contextWindowTokens?: unknown } })
+          .contextWindowUsage;
+        if (usage === undefined) return null;
+        return {
+          usedTokens: typeof usage.usedTokens === "number" ? usage.usedTokens : null,
+          contextWindowTokens:
+            typeof usage.contextWindowTokens === "number" ? usage.contextWindowTokens : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    compact: async (threadId) => {
+      await bb.sdk.threads.compact({ threadId });
+    },
+    threadEnvironment,
+    runBash: (command, timeoutMs) => runBashCommand(command, timeoutMs),
+    steer: async (threadId, message) => {
+      await bb.sdk.threads.send({
+        threadId,
+        input: [{ type: "text", text: message, mentions: [] }],
+        mode: "steer-if-active",
+        originPluginId: bb.pluginId,
+      });
+    },
+    spawn: async (prompt, persona) => {
+      // The source thread's project/environment, else the first project.
+      let projectId: string | undefined;
+      let environment: { type: "project-default" } | { type: "reuse"; environmentId: string } = {
+        type: "project-default",
+      };
+      try {
+        const projects = await bb.sdk.projects.list();
+        projectId = projects[0]?.id;
+      } catch {
+        projectId = undefined;
+      }
+      if (projectId === undefined) throw new Error("no project available to spawn a thread in");
+      const input: Array<{ type: "text"; text: string; mentions: unknown[] }> = [];
+      if (persona !== null) {
+        // A persona spawn rides the Personas plugin's mention pill: the
+        // first dispatch binds the new thread to the persona (the same
+        // wire shape the composer pill produces).
+        input.push({
+          type: "text",
+          text: `@${persona.name}: ${prompt}`,
+          mentions: [
+            {
+              start: 0,
+              end: persona.name.length + 1,
+              resource: {
+                kind: "plugin",
+                pluginId: "personas",
+                itemId: `personas:${persona.id}`,
+                label: persona.name,
+              },
+            },
+          ],
+        });
+      }
+      const spawnArgs: Record<string, unknown> = {
+        projectId,
+        environment,
+        ...(input.length > 0 ? { input } : { prompt }),
+        title: `Outcome spawn: ${prompt.slice(0, 60)}`,
+      };
+      const thread = await bb.sdk.threads.spawn(spawnArgs as never);
+      return thread.id;
+    },
+    failThread: async (threadId, message) => {
+      // Raise the custom message to the user first (visible when the thread
+      // is mid-turn), then stop the thread.
+      try {
+        await deps.steer(threadId, `[Outcomes] The thread is being failed: ${message}`);
+      } catch (cause) {
+        bb.log.debug(`failThread message skipped: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      await bb.sdk.threads.stop({ threadId });
+    },
+    sections: async () => {
+      const sections = await bb.sdk.threadSections.list();
+      return sections.map((section) => ({ id: section.id, name: section.name }));
+    },
+    moveThread: async (threadId, sectionId) => {
+      await bb.sdk.threads.update({ threadId, sectionId });
+    },
+    pluginRpc: async (pluginId, method, input) =>
+      bb.sdk.plugins.callRpc({
+        pluginId,
+        method,
+        input: input as never,
+        outputSchema: z.unknown() as never,
+      }),
+    pluginDb: bb.storage.kv,
+    settings: await readEngineSettings(),
+    log: bb.log,
+    newId,
+    now: () => Date.now(),
+  };
+
+  // ---- The RPC handlers ---------------------------------------------------
+
+  const outcomeSummary = (outcome: Outcome) => ({
+    id: outcome.id,
+    name: outcome.name,
+    description: outcome.description,
+    icon: outcome.icon,
+    enabled: outcome.enabled,
+    dmqlEntry: outcome.dmqlEntry,
+    questionKind: outcome.constraints.kind,
+    preActionCount: outcome.preActions.length,
+    triggerCount: outcome.triggers.length,
+    createdAt: outcome.createdAt,
+    updatedAt: outcome.updatedAt,
+  });
+
+  const runRecordDto = (record: RunRecord) => ({
+    id: record.id,
+    outcomeId: record.outcomeId,
+    outcomeName: record.outcomeName,
+    dmqlEntry: record.dmqlEntry,
+    threadId: record.threadId,
+    cause: record.cause,
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt,
+    status: record.status,
+    inputs: record.inputs,
+    fills: record.fills,
+    answerSummary: record.answerSummary,
+    routingNote: record.routingNote,
+    slotLabel: record.slotLabel,
+    sideEffectResults: record.sideEffectResults,
+    error: record.error,
+  });
+
+  // Kept in memory: kv reads of run records (the engine persists them).
+  const listRuns = async (outcomeId?: string): Promise<RunRecord[]> => {
+    const rows = await bb.storage.kv.list(RUN_KEY);
+    const records = rows.map((row) => row.value as RunRecord).sort((a, b) => b.startedAt - a.startedAt);
+    return outcomeId === undefined ? records : records.filter((record) => record.outcomeId === outcomeId);
+  };
+
+  bb.rpc.register(rpcContract, {
+    async status() {
+      let systemoneEnabled = false;
+      let systemoneDetail = "Basic SystemOne is not running";
+      try {
+        const status = await callSystemone("status", null, systemoneStatusOutput);
+        systemoneEnabled = status.enabled;
+        systemoneDetail = status.enabled
+          ? "decision model designated"
+          : `SystemOne is disabled: ${status.disabledReason === "no-provider" ? "no provider designated" : "no decision model designated"}`;
+      } catch (cause) {
+        systemoneDetail = `Basic SystemOne unavailable: ${cause instanceof Error ? cause.message : String(cause)}`;
+      }
+      const engine = await readEngineSettings();
+      let spoolsAvailable = false;
+      try {
+        await bb.sdk.plugins.callRpc({
+          pluginId: "spools",
+          method: "spool_for_thread",
+          input: { threadId: "" },
+          outputSchema: z.unknown() as never,
+        });
+        spoolsAvailable = true;
+      } catch (cause) {
+        spoolsAvailable = !(cause instanceof Error && /plugin_not_(found|running)/.test(cause.message));
+      }
+      return {
+        systemoneEnabled,
+        systemoneDetail,
+        outcomeCount: (await listOutcomes()).length,
+        autoTriggersEnabled: engine.autoTriggersEnabled,
+        spoolsAvailable,
+      };
+    },
+
+    async listOutcomes() {
+      return { outcomes: (await listOutcomes()).map(outcomeSummary) };
+    },
+
+    async getOutcome({ id }) {
+      const outcome = await readOutcome(id);
+      if (outcome === null) return { outcome: null, gaps: [], entryKind: null };
+      try {
+        const entry = await callSystemone("dmqlGet", { uniqueName: outcome.dmqlEntry }, systemoneDmqlGetOutput);
+        return {
+          outcome,
+          gaps: entry.gaps,
+          entryKind: entry.entry?.kind === "noul" || entry.entry?.kind === "choice" || entry.entry?.kind === "score" ? entry.entry.kind : null,
+        };
+      } catch {
+        return { outcome, gaps: [], entryKind: null };
+      }
+    },
+
+    async saveOutcome({ outcome: raw }) {
+      if (!isJsonObject(raw)) throw new OutcomeError("The outcome must be a JSON object.");
+      const input = raw as unknown as OutcomeInput;
+      const id = await saveOutcome(input);
+      return { id };
+    },
+
+    async deleteOutcome({ id }) {
+      return { deleted: await deleteOutcome(id) };
+    },
+
+    async dmqlEntries() {
+      const read = await callSystemone("dmqlList", null, systemoneDmqlListOutput);
+      return {
+        entries: read.entries
+          .filter((entry) => entry.kind === "noul" || entry.kind === "choice" || entry.kind === "score")
+          .map((entry) => ({
+            uniqueName: entry.uniqueName,
+            kind: entry.kind as "noul" | "choice" | "score",
+            instruction: entry.instruction,
+            gapNames: entry.gapNames,
+          })),
+      };
+    },
+
+    async listSections() {
+      return { sections: await deps.sections() };
+    },
+
+    async previewInputs({ id, threadId }) {
+      const outcome = await readOutcome(id);
+      if (outcome === null) throw new OutcomeError(`No outcome ${id}.`, { code: "not_found" });
+      const collected = await collectInputs(deps, outcome, threadId ?? null);
+      let gaps: string[] = [];
+      try {
+        const entry = await deps.dmqlGet(outcome.dmqlEntry);
+        gaps = entry.gaps;
+      } catch {
+        gaps = [];
+      }
+      return {
+        inputs: collected.map((item) => ({
+          label: item.label,
+          source: item.source,
+          chars: item.content.length,
+          error: item.error ?? null,
+        })),
+        gaps,
+      };
+    },
+
+    async execute(input) {
+      const outcome = await readOutcome(input.id);
+      if (outcome === null) throw new OutcomeError(`No outcome ${input.id}.`, { code: "not_found" });
+      const record = await executeOutcome(deps, {
+        outcome,
+        threadId: input.threadId ?? null,
+        cause: input.cause ?? "manual run",
+        fills: input.fills,
+        runtimeStateExtra: input.runtimeStateExtra,
+      });
+      return { run: runRecordDto(record) };
+    },
+
+    async listRuns({ outcomeId }) {
+      const runs = await listRuns(outcomeId).then((records) => records.slice(0, 50));
+      return { runs: runs.map(runRecordDto) };
+    },
+
+    async runnableOutcomes() {
+      const outcomes = (await listOutcomes()).filter((outcome) => outcome.enabled);
+      return {
+        outcomes: outcomes.map((outcome) => ({
+          id: outcome.id,
+          name: outcome.name,
+          icon: outcome.icon,
+          description: outcome.description,
+        })),
+      };
+    },
+  });
+
+  // ---- The trigger system -------------------------------------------------
+
+  // The throttle: one evaluation per (thread, outcome) per cooldown window;
+  // the cooldown is rebuilt when the setting changes.
+  let activeCooldown = new TriggerCooldown(
+    await readEngineSettings().then((s) => s.triggerCooldownMs),
+  );
+  settings.onChange((next) => {
+    const window =
+      typeof next.triggerCooldownMs === "number" && next.triggerCooldownMs >= 1000
+        ? next.triggerCooldownMs
+        : 30_000;
+    activeCooldown = new TriggerCooldown(window);
+  });
+
+  async function evaluateSnapshot(snapshot: TriggerSnapshot): Promise<void> {
+    const engine = await readEngineSettings();
+    if (!engine.autoTriggersEnabled) return;
+    const outcomes = (await listOutcomes()).filter(
+      (outcome) => outcome.enabled && outcomeHasRuleFor(outcome.triggers, snapshot.kind),
+    );
+    for (const outcome of outcomes) {
+      const match = rulesMatchingKind(outcome.triggers, snapshot);
+      if (match === null) continue;
+      if (!activeCooldown.tryFire(snapshot.threadId, outcome.id, Date.now())) continue;
+      bb.log.info(`outcome "${outcome.name}" firing: ${triggerCause(match.rule)} on ${snapshot.threadId}`);
+      const extra = [
+        `[Outcomes auto-trigger] ${triggerCause(match.rule)}`,
+        match.captured !== "" ? `Captured content:\n${match.captured}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      void executeOutcome(deps, {
+        outcome,
+        threadId: snapshot.threadId,
+        cause: triggerCause(match.rule),
+        runtimeStateExtra: extra,
+      }).catch((cause) => {
+        bb.log.warn(`trigger execution failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      });
+    }
+  }
+
+  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
+    void (async () => {
+      try {
+        const corpus = await deps.timelineCorpus(thread.id);
+        const head = await deps.headState(thread.id);
+        let contextUsagePercent: number | null = null;
+        if (
+          head !== null &&
+          head.usedTokens !== null &&
+          head.contextWindowTokens !== null &&
+          head.contextWindowTokens > 0
+        ) {
+          contextUsagePercent = (head.usedTokens / head.contextWindowTokens) * 100;
+        }
+        await evaluateSnapshot({
+          kind: "turn-end",
+          threadId: thread.id,
+          lastAssistantText,
+          toolCalls: corpus.toolCalls.map((call) => ({ toolName: call.toolName, args: call.args, output: call.output })),
+          contextUsagePercent,
+          interactionContent: null,
+          newEventText: "",
+        });
+      } catch (cause) {
+        bb.log.warn(`turn-end trigger evaluation failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    })();
+  });
+
+  bb.events.on("interaction.pending", ({ thread, interaction }) => {
+    void (async () => {
+      try {
+        const content =
+          typeof interaction === "object" && interaction !== null
+            ? JSON.stringify(interaction).slice(0, 8_000)
+            : "";
+        await evaluateSnapshot({
+          kind: "interaction",
+          threadId: thread.id,
+          lastAssistantText: null,
+          toolCalls: [],
+          contextUsagePercent: null,
+          interactionContent: content,
+          newEventText: "",
+        });
+      } catch (cause) {
+        bb.log.warn(`interaction trigger evaluation failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    })();
+  });
+
+  // stringMatch over fresh agent output: the events stream notifies at most
+  // once per second per thread; track each thread's last-seen seq.
+  const eventCursors = new Map<string, number>();
+  bb.events.on("experimental_thread.events", ({ thread, sequence }) => {
+    void (async () => {
+      try {
+        const last = eventCursors.get(thread.id);
+        if (last !== undefined && sequence <= last) return;
+        eventCursors.set(thread.id, sequence);
+        const events = await bb.sdk.threads.events.list({
+          threadId: thread.id,
+          order: "desc",
+          limit: "50",
+        });
+        const fresh = events
+          .filter((row) => last === undefined || row.seq > last)
+          .map((row) => stringifyEventData(row["data"]));
+        await evaluateSnapshot({
+          kind: "events",
+          threadId: thread.id,
+          lastAssistantText: null,
+          toolCalls: [],
+          contextUsagePercent: null,
+          interactionContent: null,
+          newEventText: fresh.join("\n").slice(0, 100_000),
+        });
+      } catch (cause) {
+        bb.log.debug(`events trigger scan failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    })();
+  });
+
+  function stringifyEventData(data: unknown): string {
+    if (data === null || data === undefined) return "";
+    if (typeof data === "string") return data;
+    if (typeof data === "number" || typeof data === "boolean") return String(data);
+    if (Array.isArray(data)) return data.map(stringifyEventData).join(" ");
+    if (isJsonObject(data)) {
+      return Object.values(data).map(stringifyEventData).join(" ");
+    }
+    return "";
+  }
+
+  // hung: a background schedule scans running threads each minute.
+  bb.background.schedule("hung-watch", "*/1 * * * *", async () => {
+    try {
+      const running = await bb.sdk.threads.listRunning({ limit: 200 });
+      for (const thread of running) {
+        try {
+          const events = await bb.sdk.threads.events.list({ threadId: thread.id, order: "desc", limit: "1" });
+          const newest = events[0]?.createdAt ?? 0;
+          const idleMs = Date.now() - newest;
+          await evaluateSnapshot({
+            kind: "tick",
+            threadId: thread.id,
+            lastAssistantText: null,
+            toolCalls: [],
+            contextUsagePercent: null,
+            interactionContent: null,
+            newEventText: "",
+            hungIdleMs: idleMs,
+          } as TriggerSnapshot & { hungIdleMs: number });
+        } catch {
+          // A thread whose events can't be read is skipped this tick.
+        }
+      }
+    } catch (cause) {
+      bb.log.debug(`hung watch failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  });
+
+  // ---- The CLI ------------------------------------------------------------
+
+  bb.cli.register(
+    buildOutcomesCli({
+      listOutcomes,
+      readOutcome,
+      saveOutcome,
+      deleteOutcome,
+      dmqlEntries: async () => {
+        const read = await callSystemone("dmqlList", null, systemoneDmqlListOutput);
+        return read.entries.map((entry) => ({
+          uniqueName: entry.uniqueName,
+          kind: entry.kind,
+          instruction: entry.instruction,
+          gapNames: entry.gapNames,
+        }));
+      },
+      execute: async (id, threadId, fills) => {
+        const outcome = await readOutcome(id);
+        if (outcome === null) throw new OutcomeError(`No outcome ${id}.`, { code: "not_found" });
+        const record = await executeOutcome(deps, {
+          outcome,
+          threadId: threadId ?? null,
+          cause: "cli run",
+          fills,
+        });
+        return runRecordDto(record);
+      },
+      listRuns: async (outcomeId) => (await listRuns(outcomeId)).slice(0, 20).map(runRecordDto),
+      settings: readEngineSettings,
+    }),
+  );
+
+  bb.log.info("loaded");
+}

@@ -1,0 +1,41 @@
+{
+  "name": "bb-plugin-outcomes",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.49",
+    "bbPluginSdk": ">=0.6.132"
+  },
+  "bb": {
+    "name": "Outcomes",
+    "description": "Decision-based micro-orchestration for BB threads: author an Outcome — pre-actions that collect instruction corpus from a thread, one SystemOne DMQL question, trigger rules, answer constraints, and composable side effects (bash, steer, spawn, section moves, plugin RPC) — then run it against any thread from the thread menu's Run Outcome dropdown, or let its triggers fire it automatically. Depends on the Basic SystemOne plugin (designation + DMQL library); the Spools plugin is optional.",
+    "branding": {
+      "icon": "Target"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "tailwind-merge": "^3.7.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT"
+}

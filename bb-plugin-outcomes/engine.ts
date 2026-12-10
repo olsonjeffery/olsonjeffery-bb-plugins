@@ -1,0 +1,679 @@
+// engine.ts — executing one Outcome.
+//
+// The engine is the plugin's core path, shared by the run modal, the CLI,
+// and the trigger system: collect the pre-actions' corpus, route it into
+// the picked DMQL entry (template gaps or the STATE block), run the
+// question through the designated decision model (via the Basic SystemOne
+// plugin's RPC), read the answer, route it through the answer constraints,
+// and fire the winning slot's side effects.
+//
+// Every step is recorded into a RunRecord so the user can see exactly what
+// was passed in and what happened — the "legible decision" contract.
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  isJsonObject,
+  type JsonObject,
+  type Outcome,
+  type OutcomeSlot,
+  type SideEffect,
+} from "./outcomes.js";
+import { parseAnswer, routeAnswer, type ParsedAnswer } from "./answer.js";
+
+const execFileAsync = promisify(execFile);
+
+/** Per-corpus-block cap; keeps a single pre-action from eating the STATE. */
+export const CORPUS_BLOCK_CAP = 12_000;
+
+/** Cap on the whole runtime STATE body appended to the question payload. */
+export const RUNTIME_STATE_CAP = 48_000;
+
+// ---- Run records -----------------------------------------------------------
+
+export interface CorpusBlock {
+  label: string;
+  source: string;
+  chars: number;
+  /** Where the block was routed: a gap name, "state", or "unassigned". */
+  routedTo: string;
+  truncated: boolean;
+}
+
+export interface SideEffectResult {
+  kind: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface RunRecord {
+  id: string;
+  outcomeId: string;
+  outcomeName: string;
+  dmqlEntry: string;
+  threadId: string | null;
+  /** "manual" or the trigger rule that fired it. */
+  cause: string;
+  startedAt: number;
+  finishedAt: number;
+  status: "success" | "error";
+  inputs: CorpusBlock[];
+  fills: Record<string, string>;
+  answer: ParsedAnswer | null;
+  answerSummary: string;
+  routingNote: string;
+  slotLabel: string | null;
+  sideEffectResults: SideEffectResult[];
+  error: string | null;
+}
+
+/** The slice of the Docs plugin's readDocument output this plugin reads. */
+interface DocsReadOutput {
+  content?: unknown;
+}
+
+/** The slice of the bb--git diff RPC output this plugin reads. */
+interface GitDiffOutput {
+  diff?: unknown;
+  shortstat?: unknown;
+  error?: unknown;
+}
+
+/** The slice of the bb--github-pr-status pullRequests RPC output. */
+interface PrStatusOutput {
+  pullRequest?: {
+    number?: unknown;
+    title?: unknown;
+    state?: unknown;
+    url?: unknown;
+    headRefName?: unknown;
+    baseRefName?: unknown;
+  } | null;
+}
+
+export interface EngineDeps {
+  /** SystemOne's dmqlGet output. */
+  dmqlGet: (uniqueName: string) => Promise<{ entry: { kind: string } | null; gaps: string[] }>;
+  /** SystemOne's dmqlRun output. */
+  dmqlRun: (input: {
+    uniqueName: string;
+    fills?: Record<string, string>;
+    runtimeState?: string;
+    runtimeInstruction?: string;
+  }) => Promise<{ request: Record<string, unknown>; response: Record<string, unknown> }>;
+  docsRead: (vaultId: string, path: string) => Promise<string>;
+  gitDiff: (
+    environmentId: string,
+    mergeBaseBranch: string | undefined,
+  ) => Promise<string>;
+  githubContext: (environmentId: string) => Promise<string>;
+  timelineCorpus: (threadId: string) => Promise<{
+    wholePrompt: string;
+    lastAnswer: string;
+    toolCalls: Array<{ toolName: string; args: string; output: string; at: number }>;
+    allText: string;
+  }>;
+  headState: (
+    threadId: string,
+  ) => Promise<{ usedTokens: number | null; contextWindowTokens: number | null } | null>;
+  threadEnvironment: (threadId: string) => Promise<string | null>;
+  compact: (threadId: string) => Promise<void>;
+  runBash: (
+    command: string,
+    timeoutMs: number,
+  ) => Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }>;
+  steer: (threadId: string, message: string) => Promise<void>;
+  spawn: (
+    prompt: string,
+    persona: { id: string; name: string } | null,
+  ) => Promise<string | null>;
+  failThread: (threadId: string, message: string) => Promise<void>;
+  sections: () => Promise<Array<{ id: string; name: string }>>;
+  moveThread: (threadId: string, sectionId: string) => Promise<void>;
+  pluginRpc: (
+    pluginId: string,
+    method: string,
+    input: JsonObject | undefined,
+  ) => Promise<unknown>;
+  pluginDb: {
+    get<T>(key: string): Promise<T | null>;
+    set(key: string, value: unknown): Promise<void>;
+    list(prefix: string): Promise<Array<{ key: string; value: unknown }>>;
+    delete(key: string): Promise<void>;
+  };
+  settings: { bashTimeoutMs: number; bashRetries: number };
+  log: { info(message: string): void; warn(message: string): void; error(message: string): void };
+  newId: (prefix: string) => string;
+  now: () => number;
+}
+
+const RUN_KEY = "run:";
+const RUN_KEEP = 200;
+
+// ---- Corpus assembly (pure, testable) --------------------------------------
+
+/** Cap one corpus block; a truncated tail is marked, never silent. */
+export function capCorpusBlock(text: string, cap = CORPUS_BLOCK_CAP): { text: string; truncated: boolean } {
+  if (text.length <= cap) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, cap - 1)}\n… [truncated at ${cap} characters]`,
+    truncated: true,
+  };
+}
+
+export interface RoutingResult {
+  fills: Record<string, string>;
+  stateParts: string[];
+  unassigned: string[];
+  blocks: CorpusBlock[];
+}
+
+/**
+ * Route the collected pre-action outputs into the picked DMQL entry: a
+ * pre-action routed to a known gap fills that gap; everything else is
+ * appended into the STATE block, in order, under a labeled heading. A gap
+ * routing to a name the entry doesn't declare falls back to STATE with a
+ * warning (the entry's gaps are known at execute time).
+ */
+export function routePreActions(
+  outcome: Outcome,
+  collected: Array<{ id: string; label: string; content: string; source: string }>,
+  gapNames: string[],
+): RoutingResult {
+  const fills: Record<string, string> = {};
+  const stateParts: string[] = [];
+  const unassigned: string[] = [];
+  const blocks: CorpusBlock[] = [];
+  const gaps = new Set(gapNames);
+  for (const item of collected) {
+    const action = outcome.preActions.find((a) => a.id === item.id);
+    const capped = capCorpusBlock(item.content);
+    let routedTo = "state";
+    if (action?.routing.type === "gap" && gaps.has(action.routing.gapName)) {
+      if (fills[action.routing.gapName] !== undefined) {
+        // Two pre-actions claim one gap: the first wins, the rest go to STATE.
+        stateParts.push(`${item.label} (also routed to gap "${action.routing.gapName}", already filled):\n${capped.text}`);
+        unassigned.push(`${item.label} → gap "${action.routing.gapName}" already filled`);
+      } else {
+        fills[action.routing.gapName] = capped.text;
+        routedTo = `gap:${action.routing.gapName}`;
+      }
+    } else {
+      if (action?.routing.type === "gap") {
+        unassigned.push(`${item.label} → gap "${action.routing.gapName}" is not declared by "${outcome.dmqlEntry}"`);
+      }
+      stateParts.push(`${item.label}:\n${capped.text}`);
+    }
+    blocks.push({
+      label: item.label,
+      source: item.source,
+      chars: item.content.length,
+      routedTo,
+      truncated: capped.truncated,
+    });
+  }
+  return { fills, stateParts, unassigned, blocks };
+}
+
+/** The STATE body appended to the question payload. */
+export function buildRuntimeState(stateParts: string[], extra?: string): string {
+  const joined = [...stateParts, ...(extra ? [extra] : [])]
+    .filter((part) => part.trim() !== "")
+    .join("\n\n---\n\n");
+  if (joined.length <= RUNTIME_STATE_CAP) return joined;
+  return `${joined.slice(0, RUNTIME_STATE_CAP - 1)}\n… [STATE truncated at ${RUNTIME_STATE_CAP} characters]`;
+}
+
+// ---- Side effects ----------------------------------------------------------
+
+function describeSideEffect(effect: SideEffect, slotLabel: string): string {
+  switch (effect.kind) {
+    case "bash":
+      return `bash (${slotLabel})`;
+    case "steer":
+      return "steer/nudge";
+    case "spawnThread":
+      return effect.personaId !== undefined ? `spawn thread as persona ${effect.personaId}` : "spawn thread";
+    case "failThread":
+      return "crash/fail thread";
+    case "moveSection":
+      return `move to section "${effect.sectionName}"`;
+    case "pluginRpc":
+      return `plugin rpc ${effect.pluginId}/${effect.method}`;
+  }
+}
+
+/** Fire one slot's side effects, in order; each failure is recorded, not thrown. */
+export async function fireSideEffects(
+  deps: EngineDeps,
+  slot: OutcomeSlot | null,
+  context: { threadId: string | null },
+): Promise<SideEffectResult[]> {
+  const results: SideEffectResult[] = [];
+  if (slot === null) return results;
+  for (const effect of slot.sideEffects) {
+    const label = describeSideEffect(effect, slot.label);
+    try {
+      const detail = await fireSideEffect(deps, effect, context);
+      results.push({ kind: effect.kind, label, ok: true, detail });
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      results.push({ kind: effect.kind, label, ok: false, detail });
+      deps.log.warn(`side effect failed (${label}): ${detail}`);
+    }
+  }
+  return results;
+}
+
+async function fireSideEffect(
+  deps: EngineDeps,
+  effect: SideEffect,
+  context: { threadId: string | null },
+): Promise<string> {
+  switch (effect.kind) {
+    case "bash": {
+      const timeoutMs = effect.timeoutMs ?? deps.settings.bashTimeoutMs;
+      const retries = effect.retries ?? deps.settings.bashRetries;
+      let last = { ok: false, stdout: "", stderr: "", code: null as number | null };
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        last = await deps.runBash(effect.command, timeoutMs);
+        if (last.ok) break;
+      }
+      if (!last.ok) {
+        throw new Error(
+          `command exited ${last.code ?? "?"}: ${last.stderr.trim().slice(0, 500) || last.stdout.trim().slice(0, 500) || "no output"}`,
+        );
+      }
+      return `stdout: ${last.stdout.trim().slice(0, 2000)}${last.stdout.length > 2000 ? " …" : ""}`;
+    }
+    case "steer": {
+      if (context.threadId === null) {
+        throw new Error("no thread to steer: run the Outcome against a thread for steer side effects");
+      }
+      await deps.steer(context.threadId, effect.message);
+      return "message sent to the thread";
+    }
+    case "spawnThread": {
+      const persona =
+        effect.personaId !== undefined ? await resolvePersona(deps, effect.personaId) : null;
+      if (effect.personaId !== undefined && persona === null) {
+        throw new Error(`persona ${effect.personaId} not found (is the Personas plugin installed?)`);
+      }
+      const threadId = await deps.spawn(effect.prompt, persona);
+      if (threadId === null) throw new Error("the thread spawn failed");
+      return `spawned thread ${threadId}${persona !== null ? ` as persona ${persona.name}` : ""}`;
+    }
+    case "failThread": {
+      if (context.threadId === null) {
+        throw new Error("no thread to fail: run the Outcome against a thread for failThread side effects");
+      }
+      await deps.failThread(context.threadId, effect.message);
+      return "thread stopped with the custom message raised";
+    }
+    case "moveSection": {
+      if (context.threadId === null) {
+        throw new Error("no thread to move: run the Outcome against a thread for moveSection side effects");
+      }
+      const sections = await deps.sections();
+      const section = sections.find(
+        (s) => s.name === effect.sectionName,
+      );
+      if (section === undefined) {
+        throw new Error(
+          `no sidenav section named "${effect.sectionName}" (sections: ${sections.map((s) => s.name).join(", ") || "none"})`,
+        );
+      }
+      await deps.moveThread(context.threadId, section.id);
+      return `moved to section "${section.name}"`;
+    }
+    case "pluginRpc": {
+      const result = await deps.pluginRpc(effect.pluginId, effect.method, effect.input);
+      return `rpc answered: ${JSON.stringify(result ?? null).slice(0, 500)}`;
+    }
+  }
+}
+
+async function resolvePersona(
+  deps: EngineDeps,
+  personaId: string,
+): Promise<{ id: string; name: string } | null> {
+  try {
+    const read = await deps.pluginRpc("personas", "getPersona", { personaId });
+    if (isJsonObject(read) && isJsonObject(read["persona"])) {
+      const persona = read["persona"] as JsonObject;
+      const name = typeof persona["name"] === "string" ? persona["name"] : personaId;
+      return { id: personaId, name };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- Input collection ------------------------------------------------------
+
+export interface CollectedInput {
+  id: string;
+  label: string;
+  content: string;
+  source: string;
+  error?: string;
+}
+
+const TOOL_ARG_CAP = 2_000;
+const TOOL_OUTPUT_CAP = 6_000;
+
+/**
+ * Collect every pre-action's corpus. Thread-backed actions read the thread
+ * live; failures are collected per-action as errors, never as silent
+ * empties riding into the question.
+ */
+export async function collectInputs(
+  deps: EngineDeps,
+  outcome: Outcome,
+  threadId: string | null,
+): Promise<CollectedInput[]> {
+  const collected: CollectedInput[] = [];
+  const corpus = threadId !== null ? await safeTimeline(deps, threadId) : null;
+  for (const action of outcome.preActions) {
+    const label = action.label ?? defaultPreActionLabel(action.kind);
+    const source = defaultPreActionSource(action.kind, action);
+    try {
+      switch (action.kind) {
+        case "compactThread": {
+          if (threadId === null) throw new Error("no thread to compact");
+          await deps.compact(threadId);
+          const after = await safeTimeline(deps, threadId);
+          collected.push({
+            id: action.id,
+            label,
+            content: after.wholePrompt || "(thread is empty after compaction)",
+            source,
+          });
+          break;
+        }
+        case "wholeThreadPrompt": {
+          if (corpus === null) throw new Error("no thread to read");
+          collected.push({
+            id: action.id,
+            label,
+            content: corpus.wholePrompt || "(the thread carries no conversation text yet)",
+            source,
+          });
+          break;
+        }
+        case "recentToolCalls": {
+          if (corpus === null) throw new Error("no thread to read");
+          const recent = corpus.toolCalls.slice(-action.count);
+          const text =
+            recent.length === 0
+              ? "(no tool calls in the thread yet)"
+              : recent
+                  .map(
+                    (call, i) =>
+                      `${i + 1}. ${call.toolName}(${call.args})\n   → ${call.output}`,
+                  )
+                  .join("\n");
+          collected.push({ id: action.id, label, content: text, source });
+          break;
+        }
+        case "lastAnswer": {
+          if (corpus === null) throw new Error("no thread to read");
+          collected.push({
+            id: action.id,
+            label,
+            content: corpus.lastAnswer || "(the model has not answered yet)",
+            source,
+          });
+          break;
+        }
+        case "poolEntry": {
+          collected.push({ id: action.id, label, content: action.content, source });
+          break;
+        }
+        case "docsDocument": {
+          const content = await deps.docsRead(action.vaultId, action.path);
+          collected.push({
+            id: action.id,
+            label,
+            content: content || "(the document is empty)",
+            source: `${source} (${action.vaultId}/${action.path})`,
+          });
+          break;
+        }
+        case "sourceChanges": {
+          if (threadId === null) throw new Error("no thread to diff");
+          const environmentId = await deps.threadEnvironment(threadId);
+          if (environmentId === null) throw new Error("the thread has no environment to diff");
+          collected.push({
+            id: action.id,
+            label,
+            content: await deps.gitDiff(environmentId, action.mergeBaseBranch),
+            source,
+          });
+          break;
+        }
+        case "github": {
+          if (threadId === null) throw new Error("no thread to inspect");
+          const environmentId = await deps.threadEnvironment(threadId);
+          if (environmentId === null) throw new Error("the thread has no environment to inspect");
+          collected.push({ id: action.id, label, content: await deps.githubContext(environmentId), source });
+          break;
+        }
+      }
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      collected.push({ id: action.id, label, content: "", source, error: detail });
+    }
+  }
+  return collected;
+}
+
+function defaultPreActionLabel(kind: string): string {
+  switch (kind) {
+    case "compactThread":
+      return "Compacted thread";
+    case "wholeThreadPrompt":
+      return "Whole-thread prompt";
+    case "recentToolCalls":
+      return "Recent tool calls";
+    case "lastAnswer":
+      return "Last answer from the model";
+    case "poolEntry":
+      return "Prompt pool entry";
+    case "docsDocument":
+      return "Docs vault document";
+    case "sourceChanges":
+      return "Source code changes";
+    case "github":
+      return "GitHub issue / branch / PR";
+    default:
+      return kind;
+  }
+}
+
+function defaultPreActionSource(kind: string, action: { count?: number; content?: string }): string {
+  switch (kind) {
+    case "compactThread":
+      return "thread (compacted)";
+    case "wholeThreadPrompt":
+      return "thread conversation";
+    case "recentToolCalls":
+      return `last ${action.count ?? "?"} tool calls`;
+    case "lastAnswer":
+      return "latest assistant answer";
+    case "poolEntry":
+      return `pool entry, ${action.content?.length ?? 0} chars`;
+    case "docsDocument":
+      return "docs vault";
+    case "sourceChanges":
+      return "git diff";
+    case "github":
+      return "github metadata";
+    default:
+      return kind;
+  }
+}
+
+async function safeTimeline(deps: EngineDeps, threadId: string) {
+  try {
+    return await deps.timelineCorpus(threadId);
+  } catch (cause) {
+    deps.log.warn(`timeline read failed for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    return { wholePrompt: "", lastAnswer: "", toolCalls: [], allText: "" };
+  }
+}
+
+// ---- Execution -------------------------------------------------------------
+
+export interface ExecuteOptions {
+  outcome: Outcome;
+  threadId: string | null;
+  cause: string;
+  /** Manual fills for the DMQL entry's gaps (the run modal's fill-ins). */
+  fills?: Record<string, string>;
+  /** Extra state the trigger or the modal captured, appended to STATE. */
+  runtimeStateExtra?: string;
+}
+
+/** Execute one Outcome end-to-end and record the run. */
+export async function executeOutcome(
+  deps: EngineDeps,
+  options: ExecuteOptions,
+): Promise<RunRecord> {
+  const { outcome } = options;
+  const startedAt = deps.now();
+  const runId = deps.newId("run");
+  const record: RunRecord = {
+    id: runId,
+    outcomeId: outcome.id,
+    outcomeName: outcome.name,
+    dmqlEntry: outcome.dmqlEntry,
+    threadId: options.threadId,
+    cause: options.cause,
+    startedAt,
+    finishedAt: startedAt,
+    status: "success",
+    inputs: [],
+    fills: {},
+    answer: null,
+    answerSummary: "",
+    routingNote: "",
+    slotLabel: null,
+    sideEffectResults: [],
+    error: null,
+  };
+  try {
+    const entry = await deps.dmqlGet(outcome.dmqlEntry);
+    if (entry.entry === null) {
+      throw new Error(
+        `no DMQL entry named "${outcome.dmqlEntry}" in the Basic SystemOne library — re-pick the question in the Outcome editor`,
+      );
+    }
+    if (entry.entry.kind !== outcome.constraints.kind) {
+      throw new Error(
+        `the DMQL entry "${outcome.dmqlEntry}" is a ${entry.entry.kind} question but this Outcome's constraints are ${outcome.constraints.kind} — re-pick the question or fix the constraints`,
+      );
+    }
+    const collected = await collectInputs(deps, outcome, options.threadId);
+    const errored = collected.filter((item) => item.error !== undefined);
+    if (errored.length === collected.length && collected.length > 0 && outcome.preActions.length > 0) {
+      // Every pre-action failed: the corpus would be empty — refuse rather
+      // than ask the model to judge nothing.
+      throw new Error(
+        `every pre-action failed to collect (${errored.map((e) => `${e.label}: ${e.error}`).join("; ")})`,
+      );
+    }
+    const routing = routePreActions(
+      outcome,
+      collected.filter((item) => item.error === undefined),
+      entry.gaps,
+    );
+    // Manual fills win over pre-action fills; both must not leave gaps.
+    const fills = { ...routing.fills, ...(options.fills ?? {}) };
+    record.inputs = routing.blocks;
+    record.fills = fills;
+    const unfilled = entry.gaps.filter((gap) => fills[gap] === undefined || fills[gap] === "");
+    if (unfilled.length > 0) {
+      throw new Error(
+        `unfilled template gaps in "${outcome.dmqlEntry}": ${unfilled.join(", ")} — provide them in the run modal`,
+      );
+    }
+    const runtimeState = buildRuntimeState(routing.stateParts, options.runtimeStateExtra);
+    const run = await deps.dmqlRun({
+      uniqueName: outcome.dmqlEntry,
+      fills,
+      runtimeState: runtimeState === "" ? undefined : runtimeState,
+    });
+    const answer = parseAnswer(outcome.constraints.kind, run.response, 0);
+    const routingAnswer = routeAnswer(outcome.constraints, answer);
+    record.answer = answer;
+    record.answerSummary = answer.summary;
+    record.routingNote = `${routingAnswer.note}${routing.unassigned.length > 0 ? `; unassigned: ${routing.unassigned.join("; ")}` : ""}`;
+    record.slotLabel = routingAnswer.slot?.label ?? null;
+    record.sideEffectResults = await fireSideEffects(deps, routingAnswer.slot, {
+      threadId: options.threadId,
+    });
+    record.status = "success";
+  } catch (cause) {
+    record.status = "error";
+    record.error = cause instanceof Error ? cause.message : String(cause);
+    deps.log.warn(`outcome "${outcome.name}" run failed: ${record.error}`);
+  }
+  record.finishedAt = deps.now();
+  await persistRun(deps, record);
+  return record;
+}
+
+async function persistRun(deps: EngineDeps, record: RunRecord): Promise<void> {
+  try {
+    await deps.pluginDb.set(`${RUN_KEY}${record.id}`, record);
+    const runs = await deps.pluginDb.list(RUN_KEY);
+    if (runs.length > RUN_KEEP) {
+      const sorted = runs
+        .map((row) => row.value as RunRecord)
+        .sort((a, b) => b.startedAt - a.startedAt)
+        .slice(RUN_KEEP);
+      for (const stale of sorted) {
+        await deps.pluginDb.delete(`${RUN_KEY}${stale.id}`);
+      }
+    }
+  } catch (cause) {
+    deps.log.warn(`run record persistence failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+// ---- Real side-effect helpers (server wiring) ------------------------------
+
+/** Run a bash command on the server host; `bb`'s availability is checked. */
+export async function runBashCommand(
+  command: string,
+  timeoutMs: number,
+): Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }> {
+  const cli = process.env.BB_CLI ?? "bb";
+  // The plan makes the running instance's bb CLI availability crucial; probe
+  // it once per command batch so the result is legible in the record.
+  try {
+    await execFileAsync("bash", ["-lc", `command -v ${JSON.stringify(cli)} >/dev/null`], { timeout: 5_000 });
+  } catch {
+    return {
+      ok: false,
+      stdout: "",
+      stderr: `the bb CLI (${cli}) is not on PATH for the Outcomes plugin's bash side effects`,
+      code: null,
+    };
+  }
+  try {
+    const result = await execFileAsync("bash", ["-lc", command], { timeout: timeoutMs });
+    return { ok: true, stdout: result.stdout, stderr: result.stderr, code: 0 };
+  } catch (cause) {
+    const err = cause as { code?: number | null; stdout?: string; stderr?: string; killed?: boolean };
+    return {
+      ok: false,
+      stdout: err.stdout ?? "",
+      stderr: err.killed ? `timed out after ${timeoutMs}ms` : (err.stderr ?? String(cause)),
+      code: err.code ?? null,
+    };
+  }
+}

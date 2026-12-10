@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "server.ts",
+    "outcomes.ts",
+    "engine.ts",
+    "triggers.ts",
+    "answer.ts",
+    "contract.ts",
+    "cli.ts",
+    "app.tsx",
+    "app.css",
+    "lib",
+    "components",
+    "*.test.ts"
+  ]
+}
