@@ -48,6 +48,22 @@ describe("extractAnswerEntry", () => {
   });
 });
 
+describe("parseAnswer (live shape)", () => {
+  it("reads the answers object keyed by the question's uniqueName", () => {
+    const response = { answers: { "outcomes-smoke-gate": { type: "noul", noul: 0.53 } } };
+    const answer = parseAnswer("noul", response, 0, "outcomes-smoke-gate");
+    expect(answer.confidence).toBeCloseTo(0.53);
+    expect(answer.yesProbability).toBeCloseTo(0.53);
+  });
+
+  it("reads the kind-named field for choice and score", () => {
+    const choice = parseAnswer("choice", { answers: { q: { type: "choice", choice: "triage-a" } } }, 0, "q");
+    expect(choice.selected).toBe("triage-a");
+    const score = parseAnswer("score", { answers: { q: { type: "score", score: 2 } } }, 0, "q");
+    expect(score.pointIndex).toBe(2);
+  });
+});
+
 describe("parseAnswer", () => {
   it("reads confidence and the yes-probability for noul", () => {
     const answer = parseAnswer("noul", { answers: [{ value: 0.9, confidence: 0.7 }] }, 0);

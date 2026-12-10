@@ -38,10 +38,15 @@ function str(value: JsonValue | undefined): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** Pull the answer entry for question `index` out of a SystemOne response. */
+/**
+ * Pull the answer entry out of a SystemOne response. The live API answers
+ * with an OBJECT keyed by the question's uniqueName; array-shaped and
+ * index-keyed bodies are accepted as fallbacks.
+ */
 export function extractAnswerEntry(
   response: Record<string, unknown>,
   index: number,
+  uniqueName?: string,
 ): JsonObject | null {
   const answers = response["answers"];
   if (Array.isArray(answers) && answers.length > 0) {
@@ -51,7 +56,10 @@ export function extractAnswerEntry(
     if (typeof at === "number" || typeof at === "string") return { value: at };
   }
   if (isJsonObject(answers)) {
-    // An object-shaped answers body: prefer a numeric key, then "answer".
+    // The live shape: answers.<uniqueName>.<kind>.
+    if (uniqueName !== undefined && isJsonObject(answers[uniqueName])) {
+      return answers[uniqueName] as JsonObject;
+    }
     const byIndex = answers[String(index)];
     if (isJsonObject(byIndex)) return byIndex;
     if (isJsonObject(answers["answer"])) return answers["answer"] as JsonObject;
@@ -74,13 +82,17 @@ export function parseAnswer(
   kind: AnswerConstraints["kind"],
   response: Record<string, unknown>,
   index: number,
+  uniqueName?: string,
 ): ParsedAnswer {
-  const entry = extractAnswerEntry(response, index);
+  const entry = extractAnswerEntry(response, index, uniqueName);
   const confidenceRaw = entry ? firstDefined(entry, ["confidence", "score", "probability", "certainty"]) : undefined;
   let confidence = num(confidenceRaw);
-  // Some builds put probability inside a nested object; the noul yes-chance
-  // doubles as the confidence when no separate field exists.
-  const valueRaw = entry ? firstDefined(entry, ["value", "choice", "selected", "answer", "probability", "result"]) : undefined;
+  // The live noul/choice/score answer carries its value under the kind-named
+  // field (e.g. {"type":"noul","noul":0.53}); the noul yes-chance doubles as
+  // the confidence when no separate field exists.
+  const valueRaw = entry
+    ? firstDefined(entry, ["value", "noul", "choice", "selected", "answer", "probability", "result", "score", "point", "index"])
+    : undefined;
   if (confidence === null && typeof valueRaw === "number") {
     confidence = valueRaw >= 0 && valueRaw <= 1 ? valueRaw : null;
   }

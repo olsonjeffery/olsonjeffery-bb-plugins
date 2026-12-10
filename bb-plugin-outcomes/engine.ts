@@ -609,7 +609,7 @@ export async function executeOutcome(
       fills,
       runtimeState: runtimeState === "" ? undefined : runtimeState,
     });
-    const answer = parseAnswer(outcome.constraints.kind, run.response, 0);
+    const answer = parseAnswer(outcome.constraints.kind, run.response, 0, outcome.dmqlEntry);
     const routingAnswer = routeAnswer(outcome.constraints, answer);
     record.answer = answer;
     record.answerSummary = answer.summary;
