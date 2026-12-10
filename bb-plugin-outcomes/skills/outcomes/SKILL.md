@@ -84,11 +84,18 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor
   (definition, pre-actions + routing, triggers, constraints with slot/side-effect
   editors), and the runs ledger.
-- **Thread menu → "Run Outcome against this Thread"**: a dropdown of enabled
-  Outcomes; picking one opens the fill-in-the-blanks run modal (auto-connected
-  inputs listed, remaining gap fills, Execute Outcome Now enabled only when
-  everything required is present). The modal (`OutcomeRunModal`) is exported
-  from the frontend for other plugins that want Outcomes inside their surfaces.
+- **"Run Outcome" surfaces** (independent of the sidebar's thread list, so
+  they survive Spools and other list replacements): the thread composer's
+  **"+" menu** row (every thread view; in the orchestrator's composer it runs
+  standalone), a **per-message timeline action**, a **header button** in the
+  open thread chat, and a **New Thread orchestrator panel action**. Each
+  opens the run modal — the picker step first when no Outcome was pre-picked —
+  with auto-connected inputs listed, remaining gap fills, and Execute Outcome
+  Now enabled only when everything required is present. The modal
+  (`OutcomeRunModal`) and picker (`OutcomePicker`) are exported for other
+  plugins that want Outcomes inside their surfaces.
+- **Thread menu → "Run Outcome against this Thread"**: the same picker as a
+  choice dropdown on the surfaces that draw bb's thread actions menu.
 - **Auto-triggers** are OFF by default; enable "Auto-triggers enabled" in the
   plugin settings (plus a cooldown, bash timeout, and retry count there).
 
