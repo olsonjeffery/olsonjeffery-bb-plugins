@@ -493,7 +493,10 @@ function defaultPreActionLabel(kind: string): string {
   }
 }
 
-function defaultPreActionSource(kind: string, action: { count?: number; content?: string }): string {
+function defaultPreActionSource(
+  kind: string,
+  action: { count?: number; content?: string } & Record<string, unknown>,
+): string {
   switch (kind) {
     case "compactThread":
       return "thread (compacted)";

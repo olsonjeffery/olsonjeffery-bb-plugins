@@ -127,9 +127,9 @@ export function buildOutcomesCli(deps: OutcomesCliDeps) {
 
       run: cliCommand({
         summary: "Execute one Outcome (optionally against a thread)",
-        args: {
-          id: { type: "string", description: "The Outcome's id" },
-        },
+        positionals: [
+          { name: "id", description: "The Outcome's id", required: true },
+        ],
         options: {
           thread: { type: "string", description: "The thread id to run against" },
           fill: {

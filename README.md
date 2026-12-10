@@ -10,6 +10,7 @@ bb plugin install git:https://github.com/olsonjeffery/olsonjeffery-bb-plugins.gi
 - **personas** — Build a reusable fleet of AI personas: each with its own prompt pool, provider, model, and reasoning level, chatting in ordinary BB threads; with the Thread Tags plugin installed, new persona chats wear the persona's sidebar badge.
 - **drawio** — Diagrams with your own draw.io: the self-hosted webapp embeds in the app shell and opens and CAS-saves `.drawio` files in Docs vaults, project worktrees, and host paths — one tab per diagram, draft autosave so a close never loses work, and client-side export to PNG/JPEG/SVG/PDF/XML.
 - **basic-systemone** — SystemOne Decision Model foundation: designate a provider + decision model, then ask it typed questions over the SystemOne API with `bb systemone`; everything stays disabled until a model is designated, and other plugins build on its RPC contract.
+- **outcomes** — Decision-based micro-orchestration: author an Outcome (pre-actions → DMQL question → answer constraints → side effects), run it against any thread from the thread menu's fill-in modal, and let trigger rules fire it automatically; depends on basic-systemone, extends by plugin RPC.
 
 Each plugin is an ordinary BB plugin package under its own directory; see the
 [plugin guide](https://getbb.app/plugin-guide) for the manifest and build details.

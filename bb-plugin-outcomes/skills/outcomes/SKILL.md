@@ -1,0 +1,92 @@
+---
+name: outcomes
+description: Run and manage the Outcomes plugin's decision-model micro-orchestration — the Outcome library, `bb outcomes` CLI commands, running an Outcome against a thread, and how triggers, pre-actions, DMQL questions, answer constraints, and side effects compose. Use when the user mentions outcomes, runs an outcome, asks what an Outcome can do, or wants to wire a thread to a decision-model gate.
+---
+
+# Outcomes
+
+Outcomes are BB's decision-based micro-orchestration: an Outcome is one free-standing
+JSON blob in the plugin's library that (1) collects instruction corpus from a thread
+and other sources through **pre-actions**, (2) asks one **DMQL question** through the
+Basic SystemOne plugin's designated decision model, (3) routes the answer through
+**answer constraints** (confidence threshold + slots), and (4) fires the winning
+slot's **side effects**. Runs are recorded legibly: every run lists what was passed
+in, what the model answered, which slot won, and what each side effect did.
+
+## Requirements
+
+- The **Basic SystemOne** plugin must be installed with a designated provider and
+  decision model (`bb systemone model show`); Outcomes adopts that designation and
+  the DMQL question library over RPC. When it is missing or ungated, every run
+  refuses with that detail.
+- The Personas plugin is optional (persona spawns); the Spools plugin is optional
+  (sidenav sections are core thread sections; the Spools sidebar reads them).
+- The `bb` CLI of the running bb instance must be on PATH for bash side effects;
+  the plugin probes availability per command and records the probe result.
+
+## CLI: `bb outcomes`
+
+```sh
+bb outcomes list [--json]                 # the library, as summary rows
+bb outcomes show <id> [--json]            # one Outcome's full definition
+bb outcomes run <id> [--thread <threadId>] [--fill name=value ...] [--json]
+bb outcomes runs [outcomeId] [--json]     # recent run records
+bb outcomes status [--json]               # trigger-system state (settings)
+```
+
+- `run` executes end-to-end and prints the legible record. Without `--thread`,
+  thread-backed pre-actions refuse (each reports its own error; if EVERY
+  pre-action fails, the run refuses rather than asking the model to judge nothing).
+- `--fill name=value` fills the picked DMQL entry's template gaps; unfilled gaps
+  refuse the run with the missing gap names.
+
+## The Outcome shape
+
+- **Pre-actions** (one or more, ordered): `compactThread`, `wholeThreadPrompt`,
+  `recentToolCalls` (count), `lastAnswer`, `poolEntry` (text blob),
+  `docsDocument` (vaultId + path), `sourceChanges` (git diff vs optional
+  `mergeBaseBranch`), `github` (branch/head/PR metadata via the bb--git and
+  GitHub PR Status RPCs). Each routes to a DMQL template **gap** (`{"type":"gap",
+  "gapName":"…"}`) or the question's **STATE** block (`{"type":"state"}`).
+  Unknown gap names fall back to STATE with a warning in the run record.
+- **Question**: the uniqueName of one DMQL entry (`noul` | `choice` | `score`).
+  The constraints' kind must match the entry's kind — the run refuses otherwise.
+- **Trigger rules** (zero or more, OR'd, first-to-match wins, throttled per
+  (thread, outcome) by the cooldown setting): `modelStopped`, `agentQuestion`
+  (optional content injection), `hung` (minutes), `repetitiveToolCalls`
+  (threshold/window, optional content injection), `contextWindow` (percent,
+  evaluated at turn end), `afterEveryAnswer`, `stringMatch` (exact
+  case-sensitive needles scanned over fresh thread-event output and, at turn
+  end, the last answer).
+- **Answer constraints**: per kind — `noul` has success/failure/below-threshold
+  slots; `choice` has one slot per choice plus below-threshold; `score` has one
+  ascending point slot per spectrum position plus below-threshold. The answer's
+  confidence (read defensively from the response, defaulting to 1.0) must meet
+  the threshold or the below-threshold slot fires.
+- **Side effects** per slot (0..20): `bash` (command, timeoutMs/retries
+  settings, stdout captured into the record), `steer` (message into the thread),
+  `spawnThread` (prompt, optional personaId — the new thread binds to the
+  persona through the Personas mention-pill binding), `failThread` (custom
+  message raised, then the thread stops), `moveSection` (exact sidenav section
+  name), `pluginRpc` (pluginId + method + input — the extension seam for
+  downstream plugins).
+
+## UI
+
+- **Outcomes dashboard** (sidebar panel): the library rail, the editor
+  (definition, pre-actions + routing, triggers, constraints with slot/side-effect
+  editors), and the runs ledger.
+- **Thread menu → "Run Outcome against this Thread"**: a dropdown of enabled
+  Outcomes; picking one opens the fill-in-the-blanks run modal (auto-connected
+  inputs listed, remaining gap fills, Execute Outcome Now enabled only when
+  everything required is present). The modal (`OutcomeRunModal`) is exported
+  from the frontend for other plugins that want Outcomes inside their surfaces.
+- **Auto-triggers** are OFF by default; enable "Auto-triggers enabled" in the
+  plugin settings (plus a cooldown, bash timeout, and retry count there).
+
+## Reading runs
+
+`bb outcomes runs [outcomeId]` and the dashboard's runs ledger carry the full
+record: inputs (label, source, chars, routing, truncation), the answer summary,
+the routing note, the winning slot, and each side effect's result. Failures are
+recorded, never thrown away silently.

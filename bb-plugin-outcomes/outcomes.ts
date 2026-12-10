@@ -432,8 +432,9 @@ function normalizeSlot(raw: unknown, what: string): OutcomeSlot {
     throw new OutcomeError(`The ${what} must be an object.`);
   }
   const sideEffectsRaw = raw["sideEffects"];
-  if (!Array.isArray(sideEffectsRaw) || sideEffectsRaw.length < 1 || sideEffectsRaw.length > 20) {
-    throw new OutcomeError(`The ${what} needs 1..20 side effects.`);
+  // 0..n side effects: an empty slot is a legitimate no-op outcome branch.
+  if (!Array.isArray(sideEffectsRaw) || sideEffectsRaw.length > 20) {
+    throw new OutcomeError(`The ${what} needs 0..20 side effects.`);
   }
   return {
     id: typeof raw["id"] === "string" && raw["id"] !== "" ? raw["id"] : newId("slot"),

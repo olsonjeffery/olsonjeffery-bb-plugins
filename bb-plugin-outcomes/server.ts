@@ -40,6 +40,44 @@ import { buildOutcomesCli } from "./cli.js";
 const OUTCOME_KEY = "outcome:";
 const RUN_KEY = "run:";
 
+/**
+ * The Outcome library is free-standing persistable data; the plugin's own
+ * SQLite database holds the blobs (outcomes and run records) as JSON rows —
+ * a dataset, not kv-sized state.
+ */
+function createJsonKv(db: import("better-sqlite3").Database) {
+  const getStmt = () => db.prepare("SELECT value FROM plugin_kv WHERE key = ?");
+  return {
+    async get<T>(key: string): Promise<T | null> {
+      const row = getStmt().get(key) as { value: string } | undefined;
+      return row === undefined ? null : (JSON.parse(row.value) as T);
+    },
+    async set(key: string, value: unknown): Promise<void> {
+      db
+        .prepare(
+          "INSERT INTO plugin_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .run(key, JSON.stringify(value));
+    },
+    async delete(key: string): Promise<void> {
+      db.prepare("DELETE FROM plugin_kv WHERE key = ?").run(key);
+    },
+    async list(prefix: string): Promise<Array<{ key: string; value: unknown }>> {
+      const rows = db
+        .prepare("SELECT key, value FROM plugin_kv WHERE key LIKE ? ORDER BY key")
+        .all(`${prefix}%`) as Array<{ key: string; value: string }>;
+      return rows.map((row) => ({ key: row.key, value: JSON.parse(row.value) }));
+    },
+  };
+}
+
+interface PrEntry {
+  number?: unknown;
+  title?: unknown;
+  state?: unknown;
+  url?: unknown;
+}
+
 // ---- Loose schemas for the plugins Outcomes depends on ----------------------
 
 const systemoneStatusOutput = z.object({
@@ -78,6 +116,13 @@ const gitDiffOutput = z.object({}).passthrough();
 const gitStatusOutput = z.record(z.string(), z.unknown());
 
 const prListOutput = z.record(z.string(), z.unknown());
+
+function entryKindOf(kind: string | undefined): "noul" | "choice" | "score" | null {
+  if (kind === "noul") return "noul";
+  if (kind === "choice") return "choice";
+  if (kind === "score") return "score";
+  return null;
+}
 
 export default async function plugin(bb: BbPluginApi) {
   bb.log.info("loading");
@@ -120,26 +165,31 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- The Outcome library -------------------------------------------------
 
+  const db = bb.storage.database();
+  bb.storage.migrate(db, [
+    "CREATE TABLE IF NOT EXISTS plugin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  ]);
+  const jsonKv = createJsonKv(db);
+
   const readOutcome = async (id: string): Promise<Outcome | null> => {
-    const stored = await bb.storage.kv.get<Outcome>(`${OUTCOME_KEY}${id}`);
-    return stored ?? null;
+    return jsonKv.get<Outcome>(`${OUTCOME_KEY}${id}`);
   };
   const listOutcomes = async (): Promise<Outcome[]> => {
-    const rows = await bb.storage.kv.list(OUTCOME_KEY);
+    const rows = await jsonKv.list(OUTCOME_KEY);
     return rows.map((row) => row.value as Outcome).sort((a, b) => a.name.localeCompare(b.name));
   };
   const saveOutcome = async (input: OutcomeInput): Promise<string> => {
     const now = Date.now();
     const existing = await readOutcome(input.id);
     const outcome = normalizeOutcome(input, now, existing?.createdAt);
-    await bb.storage.kv.set(`${OUTCOME_KEY}${outcome.id}`, outcome);
+    await jsonKv.set(`${OUTCOME_KEY}${outcome.id}`, outcome);
     bb.log.info(`saved outcome ${outcome.id} ("${outcome.name}")`);
     return outcome.id;
   };
   const deleteOutcome = async (id: string): Promise<boolean> => {
     const existing = await readOutcome(id);
     if (existing === null) return false;
-    await bb.storage.kv.delete(`${OUTCOME_KEY}${id}`);
+    await jsonKv.delete(`${OUTCOME_KEY}${id}`);
     bb.log.info(`deleted outcome ${id}`);
     return true;
   };
@@ -221,7 +271,7 @@ export default async function plugin(bb: BbPluginApi) {
       const read = await bb.sdk.plugins.callRpc<Record<string, unknown>>({
         pluginId: "bb--git",
         method: "diff",
-        input: { environmentId, target },
+        input: { environmentId, target } as never,
         outputSchema: gitDiffOutput as never,
       });
       const parts: string[] = [];
@@ -237,10 +287,10 @@ export default async function plugin(bb: BbPluginApi) {
     githubContext: async (environmentId) => {
       const parts: string[] = [];
       try {
-        const status = await bb.sdk.plugins.callRpc({
+        const status = await bb.sdk.plugins.callRpc<Record<string, unknown>>({
           pluginId: "bb--git",
           method: "status",
-          input: { keys: [environmentId] },
+          input: { keys: [environmentId] } as never,
           outputSchema: gitStatusOutput as never,
         });
         const entry = status[environmentId];
@@ -258,15 +308,15 @@ export default async function plugin(bb: BbPluginApi) {
         bb.log.debug(`git status unavailable for ${environmentId}: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
       try {
-        const prs = await bb.sdk.plugins.callRpc({
+        const prs = await bb.sdk.plugins.callRpc<Record<string, unknown>>({
           pluginId: "bb--github-pr-status",
           method: "pullRequests",
-          input: { keys: [environmentId] },
+          input: { keys: [environmentId] } as never,
           outputSchema: prListOutput as never,
         });
         const entry = prs[environmentId];
         if (isJsonObject(entry) && isJsonObject(entry["pullRequest"])) {
-          const pr = entry["pullRequest"] as NonNullable<PrStatusOutput["pullRequest"]>;
+          const pr = entry["pullRequest"] as PrEntry;
           parts.push(
             `pull request: #${pr.number ?? "?"} "${pr.title ?? ""}" (${pr.state ?? "?"}) ${pr.url ?? ""}`,
           );
@@ -387,7 +437,7 @@ export default async function plugin(bb: BbPluginApi) {
         input: input as never,
         outputSchema: z.unknown() as never,
       }),
-    pluginDb: bb.storage.kv,
+    pluginDb: jsonKv,
     settings: await readEngineSettings(),
     log: bb.log,
     newId,
@@ -431,7 +481,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Kept in memory: kv reads of run records (the engine persists them).
   const listRuns = async (outcomeId?: string): Promise<RunRecord[]> => {
-    const rows = await bb.storage.kv.list(RUN_KEY);
+    const rows = await jsonKv.list(RUN_KEY);
     const records = rows.map((row) => row.value as RunRecord).sort((a, b) => b.startedAt - a.startedAt);
     return outcomeId === undefined ? records : records.filter((record) => record.outcomeId === outcomeId);
   };
@@ -483,7 +533,7 @@ export default async function plugin(bb: BbPluginApi) {
         return {
           outcome,
           gaps: entry.gaps,
-          entryKind: entry.entry?.kind === "noul" || entry.entry?.kind === "choice" || entry.entry?.kind === "score" ? entry.entry.kind : null,
+          entryKind: entryKindOf(entry.entry?.kind),
         };
       } catch {
         return { outcome, gaps: [], entryKind: null };
@@ -712,8 +762,8 @@ export default async function plugin(bb: BbPluginApi) {
   // hung: a background schedule scans running threads each minute.
   bb.background.schedule("hung-watch", "*/1 * * * *", async () => {
     try {
-      const running = await bb.sdk.threads.listRunning({ limit: 200 });
-      for (const thread of running) {
+      const running = await bb.sdk.threads.listRunning();
+      for (const thread of running.slice(0, 200)) {
         try {
           const events = await bb.sdk.threads.events.list({ threadId: thread.id, order: "desc", limit: "1" });
           const newest = events[0]?.createdAt ?? 0;

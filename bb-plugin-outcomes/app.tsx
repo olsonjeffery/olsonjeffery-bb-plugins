@@ -1,0 +1,249 @@
+// bb-plugin-outcomes — frontend entry: the Outcomes dashboard and the
+// thread-menu integration.
+//
+// The dashboard is a persistent rail panel (the Outcome library, the
+// editor, recent runs). The thread-menu side is the plan's "run Outcome
+// against this Thread": a thread action whose choice list is every enabled
+// Outcome; picking one opens the embeddable run modal (fill-in-the-blanks,
+// Execute Outcome Now) through the app-wide overlay.
+
+import { type ReactNode, useEffect, useState } from "react";
+import {
+  definePluginApp,
+  useBbNavigate,
+  type PluginNavPanelProps,
+} from "@get-bb/plugin-sdk/app";
+import "./app.css";
+import { OutcomeList } from "@/components/OutcomeList.js";
+import { OutcomeEditor } from "@/components/OutcomeEditor.js";
+import { RunsView } from "@/components/RunsView.js";
+import { OutcomeRunModal, OutcomesRunOverlay } from "@/components/RunModal.js";
+import { requestRun } from "@/components/run-bus.js";
+import { rpcErrorMessage, useOutcomesQuery, useOutcomesRpc } from "@/components/use-outcomes.js";
+import type { DmqlEntrySummary, OutcomeSummary } from "@/contract.js";
+
+const PANEL_PATH = "outcomes";
+
+type View =
+  | { view: "library" }
+  | { view: "edit"; id: string | null } // null = new draft
+  | { view: "runs" };
+
+function Dashboard({ subPath }: PluginNavPanelProps) {
+  const rpc = useOutcomesRpc();
+  const navigate = useBbNavigate();
+  const [modalOutcome, setModalOutcome] = useState<OutcomeSummary | null>(null);
+
+  const status = useOutcomesQuery(async () => rpc.call("status", null), "status");
+  const list = useOutcomesQuery(async () => (await rpc.call("listOutcomes", null)).outcomes, "outcomes");
+  const entries = useOutcomesQuery(async () => (await rpc.call("dmqlEntries", null)).entries, "dmql");
+  const runs = useOutcomesQuery(async () => (await rpc.call("listRuns", {})).runs, "runs");
+
+  // The route lives in the panel's subPath: "" = pick, "new" = new draft,
+  // "<id>" = editing, "runs" = the runs ledger.
+  const view = parseRoute(subPath);
+  const goTo = (path: string) => navigate.toPluginPanel(PANEL_PATH, { subPath: path });
+
+  const onSaved = (id: string) => {
+    list.reload();
+    goTo(id);
+  };
+
+  let content: ReactNode;
+  if (list.error !== null || entries.error !== null) {
+    content = (
+      <div className="p-6 text-sm text-destructive">
+        {rpcErrorMessage(list.error ?? entries.error)}
+      </div>
+    );
+  } else if (view.view === "runs") {
+    content = <RunsView runs={runs.data ?? []} />;
+  } else if (view.view === "edit") {
+    content = (
+      <OutcomeEditorById
+        id={view.id}
+        entries={entries.data ?? []}
+        rpc={rpc}
+        onSaved={onSaved}
+        onBack={() => goTo("")}
+      />
+    );
+  } else {
+    content = (
+      <div className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground">
+        <div>
+          <p>Pick an Outcome from the library, or start a new one.</p>
+          <p className="mt-2 text-xs">
+            {status.data === null
+              ? "Checking SystemOne…"
+              : status.data.systemoneEnabled
+                ? "SystemOne decision model: designated."
+                : `Blocked: ${status.data.systemoneDetail}`}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex h-full min-h-0">
+        <div className="w-72 shrink-0 border-r border-border">
+          <OutcomeList
+            outcomes={list.data ?? []}
+            selectedId={view.view === "edit" ? view.id : null}
+            onSelect={(id) => goTo(id)}
+            onNew={() => goTo("new")}
+          />
+        </div>
+        <div className="min-h-0 flex-1">{content}</div>
+      </div>
+      {modalOutcome !== null && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 p-6">
+          <div className="flex h-[70%] w-[640px] max-w-full flex-col overflow-hidden rounded-lg border border-border bg-background shadow-lg">
+            <OutcomeRunModal
+              outcomeId={modalOutcome.id}
+              outcomeName={modalOutcome.name}
+              threadId={null}
+              onClose={() => setModalOutcome(null)}
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Fetches the full Outcome blob for the editor (null id = a new draft). */
+function OutcomeEditorById({
+  id,
+  entries,
+  rpc,
+  onSaved,
+  onBack,
+}: {
+  id: string | null;
+  entries: DmqlEntrySummary[];
+  rpc: ReturnType<typeof useOutcomesRpc>;
+  onSaved: (id: string) => void;
+  onBack: () => void;
+}) {
+  const full = useOutcomesQuery(
+    async () => (id === null ? null : (await rpc.call("getOutcome", { id })).outcome),
+    id === null ? "new" : `outcome:${id}`,
+  );
+  if (id !== null && full.isLoading) {
+    return <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">Loading…</div>;
+  }
+  if (id !== null && full.data === null) {
+    return (
+      <div className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground">
+        No Outcome at this route.{" "}
+        <button type="button" className="underline" onClick={onBack}>
+          Back to the library.
+        </button>
+      </div>
+    );
+  }
+  return (
+    <OutcomeEditor
+      stored={(full.data ?? null) as never}
+      entries={entries}
+      rpc={rpc}
+      onSaved={onSaved}
+      onBack={onBack}
+    />
+  );
+}
+
+function parseRoute(subPath: string): View {
+  const decoded = subPath === "" ? "" : decodeURIComponent(subPath);
+  if (decoded === "runs") return { view: "runs" };
+  if (decoded === "" || decoded === "new") return { view: "edit", id: null };
+  return { view: "edit", id: decoded };
+}
+
+interface RunnableOutcome {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+}
+
+export default definePluginApp((app) => {
+  app.slots.navPanel({
+    id: "outcomes",
+    title: "Outcomes",
+    icon: "Target",
+    path: PANEL_PATH,
+    component: Dashboard,
+  });
+
+  // The thread menu's "Run Outcome against this Thread": one action whose
+  // choice list is every enabled Outcome; the pick opens the run modal.
+  app.slots.experimental_threadAction<{ outcomes: RunnableOutcome[] }>({
+    id: "run-outcome",
+    title: "Run Outcome against this Thread",
+    icon: "Target",
+    group: "2_organize",
+    order: 60,
+    useData() {
+      const rpc = useOutcomesRpc();
+      const [outcomes, setOutcomes] = useState<RunnableOutcome[]>([]);
+      useEffect(() => {
+        let cancelled = false;
+        rpc
+          .call("runnableOutcomes", {})
+          .then((data) => {
+            if (cancelled) return;
+            setOutcomes(data.outcomes);
+          })
+          .catch(() => {
+            if (cancelled) return;
+            setOutcomes([]);
+          });
+        return () => {
+          cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      return { outcomes };
+    },
+    item({ thread, data }) {
+      const choices = data?.outcomes ?? [];
+      if (choices.length === 0) return null;
+      return {
+        label: "Run Outcome against this Thread",
+        icon: "Target",
+        choices: {
+          heading: "Run Outcome against this Thread",
+          hint: "The Outcome runs against this thread; a fill-in modal opens.",
+          items: choices.map((outcome) => ({
+            id: outcome.id,
+            label: outcome.name,
+            icon: "Target",
+          })),
+        },
+        run(input) {
+          const picked = choices.find((outcome) => outcome.id === input.value);
+          if (picked === undefined) return;
+          requestRun({
+            outcomeId: picked.id,
+            outcomeName: picked.name,
+            threadId: thread.id,
+          });
+        },
+      };
+    },
+  });
+
+  // The app-wide run modal overlay: the run-bus drives it.
+  app.slots.experimental_appOverlay({
+    id: "run-modal",
+    component: () => (
+      <OutcomesRunOverlay
+        render={(props) => <OutcomeRunModal {...props} />}
+      />
+    ),
+  });
+});
