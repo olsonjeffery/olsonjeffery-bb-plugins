@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+- **"Attach Outcome to this Thread"** replaces the thread-facing "Run Outcome"
+  language everywhere (composer "+" menu, per-message timeline action, thread
+  header button, ⋯-menu dropdown) to make clear that attaching arms the
+  Outcome's triggers on that thread — not just a one-shot.
+- **Attachment model**: the plugin now stores Outcome↔thread attachments
+  (`attachOutcome` / `detachOutcome` / `listAttachments` RPC, `bb outcomes
+  attach|detach|attached` CLI), and the trigger system fires only Outcomes
+  attached to the thread (previously any enabled Outcome could fire on any
+  thread). The global "Auto-triggers enabled" setting stays as the master
+  switch.
+- The run modal is **attachment-aware**: with a thread it is titled "Attach
+  Outcome", carries a "Watch this thread with the Outcome's triggers" toggle
+  (attach/detach immediately), and Execute Now remains the one-shot run. The
+  picker shows the same language and badges already-attached Outcomes.
+- Standalone surfaces keep the "run" language (the orchestrator panel action,
+  the orchestrator composer row, the dashboard rail's ▶ Run) — there is no
+  thread to attach to.
+
 ## 0.3.0
 
 - **"Run Outcome" surfaced on the thread chat and the New Thread orchestrator**,

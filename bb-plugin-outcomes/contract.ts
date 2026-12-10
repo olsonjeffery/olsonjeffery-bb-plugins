@@ -178,6 +178,26 @@ export const rpcContract = defineRpcContract({
       outcomes: z.array(z.object({ id: z.string(), name: z.string(), icon: z.string(), description: z.string() })),
     }),
   },
+
+  /** Outcome↔thread attachments: the armed triggers, per thread. */
+  listAttachments: {
+    input: z.object({ threadId: z.string().optional() }).strict(),
+    output: z.object({
+      attachments: z.array(
+        z.object({ threadId: z.string(), outcomeIds: z.array(z.string()) }),
+      ),
+    }),
+  },
+  /** Attach one Outcome to a thread: its triggers watch the thread. */
+  attachOutcome: {
+    input: z.object({ threadId: z.string(), outcomeId: z.string() }).strict(),
+    output: z.object({ attached: z.boolean() }),
+  },
+  /** Detach one Outcome from a thread. */
+  detachOutcome: {
+    input: z.object({ threadId: z.string(), outcomeId: z.string() }).strict(),
+    output: z.object({ attached: z.boolean() }),
+  },
 });
 
 export type OutcomeSummary = z.infer<typeof outcomeSummarySchema>;

@@ -46,19 +46,19 @@ downstream plugins through the `pluginRpc` seam.
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor, and the
   runs ledger — every run records its inputs, the answer, the routing, the
   winning slot, and each side effect's result.
-- **"Run Outcome" on the thread chat and the orchestrator** — surfaced
-  independently of the sidebar's thread list (Spools replaces that list):
-  the thread composer's **"+" menu** row (every thread view, plus the New
-  Thread orchestrator's composer, where it runs standalone), a **per-message
-  timeline action** on any message, a **header button** in the open thread
-  chat, and a **New Thread orchestrator panel action** ("Run an Outcome").
-  Any of them opens the run modal — with its picker step when no Outcome was
-  pre-picked — listing auto-connected inputs with an "Execute Outcome Now"
-  button that enables only when everything required is present. The modal
+- **"Attach Outcome to this Thread"** — surfaced independently of the
+  sidebar's thread list (Spools replaces that list): the thread composer's
+  **"+" menu** row, a **per-message timeline action** on any message, a
+  **header button** in the open thread chat, and the **⋯ menu dropdown** on
+  the surfaces that draw bb's thread actions menu. Attaching arms the
+  Outcome's trigger rules on that thread (the trigger system fires only
+  attached Outcomes); the fill-in modal carries an attach/detach toggle and
+  its "Execute Outcome Now" button remains the one-shot run. The modal
   (`OutcomeRunModal`) and the picker (`OutcomePicker`) are exported for other
   plugins to embed.
-- **Thread menu → "Run Outcome against this Thread"**: the same picker as a
-  choice dropdown on the surfaces that draw bb's thread actions menu.
+- **Standalone runs** keep the "run" language — the New Thread orchestrator's
+  panel action and composer row ("Run an Outcome"), and the dashboard rail's
+  ▶ Run — one-shot executions with no thread to attach to.
 - **`bb outcomes`** CLI: `list`, `show`, `run [--thread] [--fill]`, `runs`,
   `status`.
 

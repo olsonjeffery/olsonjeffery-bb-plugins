@@ -39,6 +39,7 @@ import { buildOutcomesCli } from "./cli.js";
 
 const OUTCOME_KEY = "outcome:";
 const RUN_KEY = "run:";
+const ATTACH_KEY = "attach:";
 
 /**
  * The Outcome library is free-standing persistable data; the plugin's own
@@ -191,6 +192,42 @@ export default async function plugin(bb: BbPluginApi) {
     if (existing === null) return false;
     await jsonKv.delete(`${OUTCOME_KEY}${id}`);
     bb.log.info(`deleted outcome ${id}`);
+    return true;
+  };
+
+  // ---- Outcome↔thread attachments (the armed triggers) ---------------------
+
+  const readAttachments = async (threadId: string): Promise<string[]> => {
+    const stored = await jsonKv.get<{ outcomeIds: string[] }>(`${ATTACH_KEY}${threadId}`);
+    return stored?.outcomeIds ?? [];
+  };
+  const listAttachments = async (
+    threadId?: string,
+  ): Promise<Array<{ threadId: string; outcomeIds: string[] }>> => {
+    const rows = await jsonKv.list(ATTACH_KEY);
+    const all = rows.map((row) => ({
+      threadId: row.key.slice(ATTACH_KEY.length),
+      outcomeIds: ((row.value as { outcomeIds?: unknown }).outcomeIds as string[]) ?? [],
+    }));
+    return threadId === undefined ? all : all.filter((row) => row.threadId === threadId);
+  };
+  const attachOutcome = async (threadId: string, outcomeId: string): Promise<boolean> => {
+    const outcome = await readOutcome(outcomeId);
+    if (outcome === null) throw new OutcomeError(`No outcome ${outcomeId}.`, { code: "not_found" });
+    const current = await readAttachments(threadId);
+    if (!current.includes(outcomeId)) {
+      await jsonKv.set(`${ATTACH_KEY}${threadId}`, { outcomeIds: [...current, outcomeId], updatedAt: Date.now() });
+      bb.log.info(`attached outcome ${outcomeId} to thread ${threadId}`);
+    }
+    return true;
+  };
+  const detachOutcome = async (threadId: string, outcomeId: string): Promise<boolean> => {
+    const current = await readAttachments(threadId);
+    if (!current.includes(outcomeId)) return false;
+    const next = current.filter((id) => id !== outcomeId);
+    if (next.length === 0) await jsonKv.delete(`${ATTACH_KEY}${threadId}`);
+    else await jsonKv.set(`${ATTACH_KEY}${threadId}`, { outcomeIds: next, updatedAt: Date.now() });
+    bb.log.info(`detached outcome ${outcomeId} from thread ${threadId}`);
     return true;
   };
 
@@ -680,6 +717,18 @@ export default async function plugin(bb: BbPluginApi) {
         })),
       };
     },
+
+    async listAttachments({ threadId }) {
+      return { attachments: await listAttachments(threadId) };
+    },
+
+    async attachOutcome({ threadId, outcomeId }) {
+      return { attached: await attachOutcome(threadId, outcomeId) };
+    },
+
+    async detachOutcome({ threadId, outcomeId }) {
+      return { attached: await detachOutcome(threadId, outcomeId) };
+    },
   });
 
   // ---- The trigger system -------------------------------------------------
@@ -700,8 +749,12 @@ export default async function plugin(bb: BbPluginApi) {
   async function evaluateSnapshot(snapshot: TriggerSnapshot): Promise<void> {
     const engine = await readEngineSettings();
     if (!engine.autoTriggersEnabled) return;
+    // The attachment gate: an Outcome's triggers watch only the threads it
+    // is attached to (the "Attach Outcome to this Thread" surfaces arm it).
+    const attached = new Set(await readAttachments(snapshot.threadId));
     const outcomes = (await listOutcomes()).filter(
-      (outcome) => outcome.enabled && outcomeHasRuleFor(outcome.triggers, snapshot.kind),
+      (outcome) =>
+        outcome.enabled && attached.has(outcome.id) && outcomeHasRuleFor(outcome.triggers, snapshot.kind),
     );
     for (const outcome of outcomes) {
       const match = rulesMatchingKind(outcome.triggers, snapshot);
@@ -895,6 +948,9 @@ export default async function plugin(bb: BbPluginApi) {
         return runRecordDto(record);
       },
       listRuns: async (outcomeId) => (await listRuns(outcomeId)).slice(0, 20).map(runRecordDto),
+      attachOutcome,
+      detachOutcome,
+      listAttachments,
       settings: readEngineSettings,
     }),
   );

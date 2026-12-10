@@ -14,6 +14,9 @@ export interface OutcomesCliDeps {
   readOutcome(id: string): Promise<Outcome | null>;
   saveOutcome(input: Outcome): Promise<string>;
   deleteOutcome(id: string): Promise<boolean>;
+  attachOutcome(threadId: string, outcomeId: string): Promise<boolean>;
+  detachOutcome(threadId: string, outcomeId: string): Promise<boolean>;
+  listAttachments(threadId?: string): Promise<Array<{ threadId: string; outcomeIds: string[] }>>;
   dmqlEntries(): Promise<Array<{ uniqueName: string; kind: string; instruction: string; gapNames: string[] }>>;
   execute(
     id: string,
@@ -180,6 +183,53 @@ export function buildOutcomesCli(deps: OutcomesCliDeps) {
           }
           if (runs.length === 0) return { exitCode: 0, stdout: "No runs recorded yet." };
           return { exitCode: 0, stdout: runs.map(runLine).join("\n") };
+        },
+      }),
+
+      attach: cliCommand({
+        summary: "Attach an Outcome to a thread: its triggers watch the thread",
+        positionals: [{ name: "outcomeId", description: "The Outcome's id", required: true }],
+        options: {
+          thread: { type: "string", description: "The thread id to attach to", required: true },
+        },
+        async run(input) {
+          await deps.attachOutcome(input.options.thread, input.positionals.outcomeId);
+          return { exitCode: 0, stdout: `Attached ${input.positionals.outcomeId} to ${input.options.thread}.` };
+        },
+      }),
+
+      detach: cliCommand({
+        summary: "Detach an Outcome from a thread",
+        positionals: [{ name: "outcomeId", description: "The Outcome's id", required: true }],
+        options: {
+          thread: { type: "string", description: "The thread id to detach from", required: true },
+        },
+        async run(input) {
+          const removed = await deps.detachOutcome(input.options.thread, input.positionals.outcomeId);
+          return {
+            exitCode: 0,
+            stdout: removed
+              ? `Detached ${input.positionals.outcomeId} from ${input.options.thread}.`
+              : `${input.positionals.outcomeId} was not attached to ${input.options.thread}.`,
+          };
+        },
+      }),
+
+      attached: cliCommand({
+        summary: "List Outcome↔thread attachments (the armed triggers)",
+        positionals: [{ name: "threadId", description: "Filter to one thread (optional)", required: false }],
+        options: { json: { type: "boolean", description: "Emit machine-readable JSON" } },
+        async run(input) {
+          const attachments = await deps.listAttachments(input.positionals.threadId);
+          if (input.options.json) {
+            return { exitCode: 0, stdout: JSON.stringify(attachments, null, 2) };
+          }
+          if (attachments.length === 0) return { exitCode: 0, stdout: "No attachments yet." };
+          const names = new Map((await deps.listOutcomes()).map((outcome) => [outcome.id, outcome.name]));
+          const lines = attachments.map((row) =>
+            `${row.threadId}: ${row.outcomeIds.map((id) => names.get(id) ?? id).join(", ") || "(none)"}`,
+          );
+          return { exitCode: 0, stdout: lines.join("\n") };
         },
       }),
 

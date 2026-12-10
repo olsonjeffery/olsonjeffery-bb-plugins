@@ -173,8 +173,8 @@ export default definePluginApp((app) => {
   // The thread menu's "Run Outcome against this Thread": one action whose
   // choice list is every enabled Outcome; the pick opens the run modal.
   app.slots.experimental_threadAction<{ outcomes: RunnableOutcome[] }>({
-    id: "run-outcome",
-    title: "Run Outcome against this Thread",
+    id: "attach-outcome",
+    title: "Attach Outcome to this Thread",
     icon: "Target",
     group: "2_organize",
     order: 60,
@@ -204,11 +204,11 @@ export default definePluginApp((app) => {
       const choices = data?.outcomes ?? [];
       if (choices.length === 0) return null;
       return {
-        label: "Run Outcome against this Thread",
+        label: "Attach Outcome to this Thread",
         icon: "Target",
         choices: {
-          heading: "Run Outcome against this Thread",
-          hint: "The Outcome runs against this thread; a fill-in modal opens.",
+          heading: "Attach Outcome to this Thread",
+          hint: "Attaching arms the Outcome's triggers on this thread; a fill-in modal opens.",
           items: choices.map((outcome) => ({
             id: outcome.id,
             label: outcome.name,
@@ -237,15 +237,26 @@ export default definePluginApp((app) => {
     id: "run-outcome",
     plusMenu: [
       {
-        id: "run-outcome",
-        label: "Run Outcome",
+        id: "attach-outcome",
+        label: "Attach Outcome to this Thread",
         icon: "Target",
-        description: "Run an Outcome against this thread (standalone in a new compose)",
+        description: "Arm the Outcome's triggers on this thread (it runs when they match)",
+        disabled: (composer) => composer.scope.kind === "new-thread",
         run({ composer }) {
           const scope = composer.scope;
           const threadId =
             scope.kind === "thread" || scope.kind === "queued-message" ? scope.threadId : null;
           requestRun({ outcomeId: null, outcomeName: "", threadId });
+        },
+      },
+      {
+        id: "run-outcome-standalone",
+        label: "Run an Outcome (standalone)",
+        icon: "Target",
+        description: "Run an Outcome once, without a thread (spawn effects create threads)",
+        run({ composer }) {
+          void composer;
+          requestRun({ outcomeId: null, outcomeName: "", threadId: null });
         },
       },
     ],
@@ -254,8 +265,8 @@ export default definePluginApp((app) => {
   // The timeline's per-message action: "Run Outcome against this Thread"
   // from the thread chat itself, on any message, independent of the sidebar.
   app.slots.messageAction({
-    id: "run-outcome",
-    title: "Run Outcome against this Thread",
+    id: "attach-outcome",
+    title: "Attach Outcome to this Thread",
     icon: "Target",
     run({ threadId }) {
       requestRun({ outcomeId: null, outcomeName: "", threadId });
@@ -266,15 +277,15 @@ export default definePluginApp((app) => {
   // carry a choice list), so it opens the overlay's picker step with this
   // thread carried — pick the Outcome, get the fill-in modal against it.
   app.slots.experimental_threadAction({
-    id: "run-outcome-header",
-    title: "Run Outcome against this Thread",
+    id: "attach-outcome-header",
+    title: "Attach Outcome to this Thread",
     icon: "Target",
     group: "2_organize",
     order: 59,
     placement: "header",
     item({ thread }) {
       return {
-        label: "Run Outcome",
+        label: "Attach Outcome",
         icon: "Target",
         run() {
           requestRun({ outcomeId: null, outcomeName: "", threadId: thread.id });
@@ -285,6 +296,7 @@ export default definePluginApp((app) => {
 
   // The New Thread orchestrator's action: a panel tab that runs an Outcome
   // standalone — pick, fill, execute (spawn side effects create the threads).
+  // There is no thread to attach to here, so the language stays "run".
   app.slots.experimental_newThreadPanelAction({
     id: "run-outcome",
     title: "Run an Outcome",

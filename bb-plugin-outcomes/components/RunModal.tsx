@@ -23,9 +23,10 @@ interface RunModalProps {
   onClose: () => void;
 }
 
-/** The modal body: preview, fills, execute, result. */
+/** The modal body: preview, fills, attachment toggle, execute, result. */
 export function OutcomeRunModal({ outcomeId, outcomeName, threadId, onClose }: RunModalProps) {
   const rpc = useOutcomesRpc();
+  const [attached, setAttached] = useState<boolean | null>(null); // null = loading; only meaningful with a thread
   const [preview, setPreview] = useState<{
     inputs: Array<{ label: string; source: string; chars: number; error: string | null }>;
     gaps: string[];
@@ -40,6 +41,20 @@ export function OutcomeRunModal({ outcomeId, outcomeName, threadId, onClose }: R
     let cancelled = false;
     setPreview(null);
     setPreviewError(null);
+    setAttached(null);
+    if (threadId !== null) {
+      rpc
+        .call("listAttachments", { threadId })
+        .then((data) => {
+          if (cancelled) return;
+          const row = data.attachments.find((a) => a.threadId === threadId);
+          setAttached((row?.outcomeIds ?? []).includes(outcomeId));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setAttached(false);
+        });
+    }
     rpc
       .call("previewInputs", { id: outcomeId, ...(threadId !== null ? { threadId } : {}) })
       .then((data) => {
@@ -85,7 +100,9 @@ export function OutcomeRunModal({ outcomeId, outcomeName, threadId, onClose }: R
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div>
-          <p className="text-sm font-medium">Run Outcome: {outcomeName}</p>
+          <p className="text-sm font-medium">
+            {threadId !== null ? `Attach Outcome: ${outcomeName}` : `Run Outcome: ${outcomeName}`}
+          </p>
           <p className="text-xs text-muted-foreground">
             {threadId !== null ? "Against this thread — inputs auto-connected from it." : "Standalone run — thread-backed pre-actions are unavailable."}
           </p>
@@ -97,6 +114,30 @@ export function OutcomeRunModal({ outcomeId, outcomeName, threadId, onClose }: R
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm">
         {previewError !== null && (
           <p className="text-destructive">Preview failed: {previewError}</p>
+        )}
+        {threadId !== null && attached !== null && (
+          <section className="mb-3 rounded border border-border p-2">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={attached}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setAttached(next);
+                  const call = next ? "attachOutcome" : "detachOutcome";
+                  rpc.call(call, { threadId, outcomeId }).catch(() => setAttached(!next));
+                }}
+              />
+              <span>
+                <span className="font-medium">Watch this thread with the Outcome's triggers.</span>{" "}
+                <span className="text-xs text-muted-foreground">
+                  While attached, the trigger rules fire this Outcome automatically on this thread
+                  (master switch: the plugin settings' "Auto-triggers enabled").
+                </span>
+              </span>
+            </label>
+          </section>
         )}
         {preview !== null && (
           <>
@@ -191,6 +232,7 @@ export function OutcomePicker({
 }) {
   const rpc = useOutcomesRpc();
   const [outcomes, setOutcomes] = useState<Array<{ id: string; name: string; icon: string; description: string }> | null>(null);
+  const [attachedIds, setAttachedIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -204,18 +246,32 @@ export function OutcomePicker({
         if (cancelled) return;
         setError(rpcErrorMessage(cause instanceof Error ? cause.message : String(cause)));
       });
+    if (threadId !== null) {
+      rpc
+        .call("listAttachments", { threadId })
+        .then((data) => {
+          if (cancelled) return;
+          const row = data.attachments.find((a) => a.threadId === threadId);
+          setAttachedIds(new Set(row?.outcomeIds ?? []));
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [threadId]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div>
-          <p className="text-sm font-medium">Run Outcome</p>
+          <p className="text-sm font-medium">
+            {threadId !== null ? "Attach Outcome to this Thread" : "Run an Outcome"}
+          </p>
           <p className="text-xs text-muted-foreground">
-            {threadId !== null ? "Pick the Outcome to run against this thread." : "Pick the Outcome to run standalone (thread-backed pre-actions are unavailable)."}
+            {threadId !== null
+              ? "Attaching arms the Outcome's triggers on this thread; Execute Now also runs it once immediately."
+              : "Pick the Outcome to run standalone (thread-backed pre-actions are unavailable)."}
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={onClose}>
@@ -237,7 +293,14 @@ export function OutcomePicker({
                 className="w-full rounded px-2 py-2 text-left hover:bg-state-hover"
                 onClick={() => onPicked({ id: outcome.id, name: outcome.name })}
               >
-                <span className="block font-medium">{outcome.name}</span>
+                <span className="flex items-center gap-1">
+                  <span className="block font-medium">{outcome.name}</span>
+                  {threadId !== null && attachedIds.has(outcome.id) && (
+                    <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      attached
+                    </span>
+                  )}
+                </span>
                 {outcome.description !== "" && (
                   <span className="block truncate text-xs text-muted-foreground">{outcome.description}</span>
                 )}
