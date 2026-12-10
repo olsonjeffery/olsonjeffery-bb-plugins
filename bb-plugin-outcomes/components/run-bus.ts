@@ -1,12 +1,18 @@
 // run-bus.ts — the in-window handoff between the thread menu's "Run Outcome
-// against this Thread" action and the app-wide run-modal overlay.
+// against this Thread" action, the thread chat header's Run Outcome button,
+// the dashboard rail's Run buttons, and the app-wide run-modal overlay.
 //
-// Both live in this plugin's frontend bundle, so a module-level store is
-// all the wiring the plan's dropdown needs: the action publishes a request,
-// the overlay (one per app window) subscribes and opens the modal.
+// All of them live in this plugin's frontend bundle, so a module-level store
+// is all the wiring the plan's dropdown needs: the actions publish a
+// request, the overlay (one per app window) subscribes and opens the modal.
+// A request with `outcomeId: null` opens the picker step first (the
+// thread-chat header button and the dashboard rail carry no pre-picked
+// outcome); a request with an id opens the run modal directly (the ⋯ menu's
+// choice list already picked one).
 
 export interface RunRequest {
-  outcomeId: string;
+  /** null opens the picker step first; an id opens the run modal directly. */
+  outcomeId: string | null;
   outcomeName: string;
   threadId: string | null;
 }

@@ -46,11 +46,19 @@ downstream plugins through the `pluginRpc` seam.
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor, and the
   runs ledger — every run records its inputs, the answer, the routing, the
   winning slot, and each side effect's result.
-- **Thread menu → "Run Outcome against this Thread"**: a dropdown of enabled
-  Outcomes on any thread; the pick opens the fill-in-the-blanks run modal with
-  auto-connected inputs and an "Execute Outcome Now" button that enables only
-  when everything required is present. The modal is embeddable
-  (`OutcomeRunModal`) and wire-able into other plugins.
+- **"Run Outcome" on the thread chat and the orchestrator** — surfaced
+  independently of the sidebar's thread list (Spools replaces that list):
+  the thread composer's **"+" menu** row (every thread view, plus the New
+  Thread orchestrator's composer, where it runs standalone), a **per-message
+  timeline action** on any message, a **header button** in the open thread
+  chat, and a **New Thread orchestrator panel action** ("Run an Outcome").
+  Any of them opens the run modal — with its picker step when no Outcome was
+  pre-picked — listing auto-connected inputs with an "Execute Outcome Now"
+  button that enables only when everything required is present. The modal
+  (`OutcomeRunModal`) and the picker (`OutcomePicker`) are exported for other
+  plugins to embed.
+- **Thread menu → "Run Outcome against this Thread"**: the same picker as a
+  choice dropdown on the surfaces that draw bb's thread actions menu.
 - **`bb outcomes`** CLI: `list`, `show`, `run [--thread] [--fill]`, `runs`,
   `status`.
 

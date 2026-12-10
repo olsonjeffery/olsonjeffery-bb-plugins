@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+- **"Run Outcome" surfaced on the thread chat and the New Thread orchestrator**,
+  independent of the sidebar's thread list (Spools replaces that list, so
+  ⋯-menu entries never showed there):
+  - a **"+"-menu row in every thread composer** (core-owned, so it renders in
+    Spools and every other thread view) — runs against that thread; in the
+    orchestrator's composer it runs standalone;
+  - a **per-message action in the timeline** ("Run Outcome against this
+    Thread") on any message;
+  - a **header button in the open thread chat** — opens the picker step with
+    the thread carried (header placement can't carry a choice list, so it
+    opens the run modal's picker first);
+  - a **New Thread orchestrator panel action** ("Run an Outcome") — a tab
+    with the picker + fill-in modal running standalone (spawn side effects
+    create the threads);
+  - a **▶ Run button on every dashboard rail row** (standalone), replacing
+    the previously dead in-panel modal state.
+- The overlay now has a **picker step**: requests without a pre-picked
+  Outcome list the enabled ones first, then open the fill-in modal with the
+  carried thread.
+
 ## 0.2.0
 
 - **Raise Notice to User** (`noticeUser`) side effect: stops the thread (toggle),

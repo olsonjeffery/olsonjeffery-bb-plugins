@@ -17,11 +17,11 @@ import "./app.css";
 import { OutcomeList } from "@/components/OutcomeList.js";
 import { OutcomeEditor } from "@/components/OutcomeEditor.js";
 import { RunsView } from "@/components/RunsView.js";
-import { OutcomeRunModal, OutcomesRunOverlay } from "@/components/RunModal.js";
+import { OutcomeRunnerPanel, OutcomeRunModal, OutcomesRunOverlay } from "@/components/RunModal.js";
 import { AcceptRejectBox, useNoticeFlags } from "@/components/DecisionBox.js";
 import { requestRun } from "@/components/run-bus.js";
 import { rpcErrorMessage, useOutcomesQuery, useOutcomesRpc } from "@/components/use-outcomes.js";
-import type { DmqlEntrySummary, OutcomeSummary } from "@/contract.js";
+import type { DmqlEntrySummary } from "@/contract.js";
 
 const PANEL_PATH = "outcomes";
 
@@ -33,7 +33,6 @@ type View =
 function Dashboard({ subPath }: PluginNavPanelProps) {
   const rpc = useOutcomesRpc();
   const navigate = useBbNavigate();
-  const [modalOutcome, setModalOutcome] = useState<OutcomeSummary | null>(null);
 
   const status = useOutcomesQuery(async () => rpc.call("status", null), "status");
   const list = useOutcomesQuery(async () => (await rpc.call("listOutcomes", null)).outcomes, "outcomes");
@@ -95,22 +94,13 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
             selectedId={view.view === "edit" ? view.id : null}
             onSelect={(id) => goTo(id)}
             onNew={() => goTo("new")}
+            onRun={(outcome) =>
+              requestRun({ outcomeId: outcome.id, outcomeName: outcome.name, threadId: null })
+            }
           />
         </div>
         <div className="min-h-0 flex-1">{content}</div>
       </div>
-      {modalOutcome !== null && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 p-6">
-          <div className="flex h-[70%] w-[640px] max-w-full flex-col overflow-hidden rounded-lg border border-border bg-background shadow-lg">
-            <OutcomeRunModal
-              outcomeId={modalOutcome.id}
-              outcomeName={modalOutcome.name}
-              threadId={null}
-              onClose={() => setModalOutcome(null)}
-            />
-          </div>
-        </div>
-      )}
     </>
   );
 }
@@ -236,6 +226,70 @@ export default definePluginApp((app) => {
         },
       };
     },
+  });
+
+  // The thread chat's composer "+" menu: the surface that survives every
+  // sidebar replacement (Spools draws its own thread list, so ⋯-menu entries
+  // never show there) — the composer is core-owned in every thread view and
+  // in the New Thread orchestrator. One row covers both: a thread composer
+  // runs against that thread; the orchestrator's composer runs standalone.
+  app.composer.customize({
+    id: "run-outcome",
+    plusMenu: [
+      {
+        id: "run-outcome",
+        label: "Run Outcome",
+        icon: "Target",
+        description: "Run an Outcome against this thread (standalone in a new compose)",
+        run({ composer }) {
+          const scope = composer.scope;
+          const threadId =
+            scope.kind === "thread" || scope.kind === "queued-message" ? scope.threadId : null;
+          requestRun({ outcomeId: null, outcomeName: "", threadId });
+        },
+      },
+    ],
+  });
+
+  // The timeline's per-message action: "Run Outcome against this Thread"
+  // from the thread chat itself, on any message, independent of the sidebar.
+  app.slots.messageAction({
+    id: "run-outcome",
+    title: "Run Outcome against this Thread",
+    icon: "Target",
+    run({ threadId }) {
+      requestRun({ outcomeId: null, outcomeName: "", threadId });
+    },
+  });
+
+  // The thread chat's header button: a plain button (header placement can't
+  // carry a choice list), so it opens the overlay's picker step with this
+  // thread carried — pick the Outcome, get the fill-in modal against it.
+  app.slots.experimental_threadAction({
+    id: "run-outcome-header",
+    title: "Run Outcome against this Thread",
+    icon: "Target",
+    group: "2_organize",
+    order: 59,
+    placement: "header",
+    item({ thread }) {
+      return {
+        label: "Run Outcome",
+        icon: "Target",
+        run() {
+          requestRun({ outcomeId: null, outcomeName: "", threadId: thread.id });
+        },
+      };
+    },
+  });
+
+  // The New Thread orchestrator's action: a panel tab that runs an Outcome
+  // standalone — pick, fill, execute (spawn side effects create the threads).
+  app.slots.experimental_newThreadPanelAction({
+    id: "run-outcome",
+    title: "Run an Outcome",
+    icon: "Target",
+    component: () => <OutcomeRunnerPanel />,
   });
 
   // The app-wide run modal overlay: the run-bus drives it.

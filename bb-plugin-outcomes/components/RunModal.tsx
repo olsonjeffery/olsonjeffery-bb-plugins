@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { Label } from "@/components/ui/label.js";
-import { clearRun, subscribeToRunRequests } from "@/components/run-bus.js";
+import { clearRun, requestRun, subscribeToRunRequests, type RunRequest } from "@/components/run-bus.js";
 import { rpcErrorMessage, useOutcomesRpc } from "@/components/use-outcomes.js";
 import type { RunRecordDto } from "@/contract.js";
 
@@ -179,33 +179,126 @@ export function OutcomeRunModal({ outcomeId, outcomeName, threadId, onClose }: R
   );
 }
 
-/** The app-wide overlay: one run modal at a time, driven by the run-bus. */
+/** The picker step: choose among the enabled Outcomes when none was pre-picked. */
+export function OutcomePicker({
+  threadId,
+  onPicked,
+  onClose,
+}: {
+  threadId: string | null;
+  onPicked: (picked: { id: string; name: string }) => void;
+  onClose: () => void;
+}) {
+  const rpc = useOutcomesRpc();
+  const [outcomes, setOutcomes] = useState<Array<{ id: string; name: string; icon: string; description: string }> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    rpc
+      .call("runnableOutcomes", {})
+      .then((data) => {
+        if (cancelled) return;
+        setOutcomes(data.outcomes);
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setError(rpcErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div>
+          <p className="text-sm font-medium">Run Outcome</p>
+          <p className="text-xs text-muted-foreground">
+            {threadId !== null ? "Pick the Outcome to run against this thread." : "Pick the Outcome to run standalone (thread-backed pre-actions are unavailable)."}
+          </p>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2 text-sm">
+        {error !== null && <p className="px-2 py-3 text-destructive">{error}</p>}
+        {outcomes !== null && outcomes.length === 0 && (
+          <p className="px-2 py-6 text-center text-muted-foreground">
+            No enabled Outcomes. Author and enable one in the Outcomes dashboard.
+          </p>
+        )}
+        <ul className="space-y-1">
+          {(outcomes ?? []).map((outcome) => (
+            <li key={outcome.id}>
+              <button
+                type="button"
+                className="w-full rounded px-2 py-2 text-left hover:bg-state-hover"
+                onClick={() => onPicked({ id: outcome.id, name: outcome.name })}
+              >
+                <span className="block font-medium">{outcome.name}</span>
+                {outcome.description !== "" && (
+                  <span className="block truncate text-xs text-muted-foreground">{outcome.description}</span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The app-wide overlay: one run modal (or its picker step) at a time, driven
+ * by the run-bus. A request without a pre-picked outcome shows the picker
+ * first; picking swaps in the run modal with the request's thread carried.
+ */
 export function OutcomesRunOverlay({
   render,
 }: {
   render: (props: RunModalProps) => React.ReactNode;
 }) {
-  const [request, setRequest] = useState<RunModalProps | null>(null);
+  const [request, setRequest] = useState<RunRequest | null>(null);
   useEffect(() => {
-    return subscribeToRunRequests((run) => {
-      setRequest(
-        run === null
-          ? null
-          : {
-              outcomeId: run.outcomeId,
-              outcomeName: run.outcomeName,
-              threadId: run.threadId,
-              onClose: () => clearRun(),
-            },
-      );
-    });
+    return subscribeToRunRequests(setRequest);
   }, []);
   if (request === null) return null;
+  const closeModal = () => clearRun();
+  const picked = (outcome: { id: string; name: string }) => {
+    requestRun({ ...request, outcomeId: outcome.id, outcomeName: outcome.name });
+  };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
       <div className="flex h-[60vh] max-h-[600px] w-[640px] max-w-full flex-col overflow-hidden rounded-lg border border-border bg-background shadow-lg">
-        {render(request)}
+        {request.outcomeId === null ? (
+          <OutcomePicker threadId={request.threadId} onPicked={picked} onClose={closeModal} />
+        ) : (
+          render({
+            outcomeId: request.outcomeId,
+            outcomeName: request.outcomeName,
+            threadId: request.threadId,
+            onClose: closeModal,
+          })
+        )}
       </div>
     </div>
+  );
+}
+
+/** The embedded orchestrator view: picker + run modal in one panel body. */
+export function OutcomeRunnerPanel() {
+  const [picked, setPicked] = useState<{ id: string; name: string } | null>(null);
+  if (picked === null) {
+    return <OutcomePicker threadId={null} onPicked={setPicked} onClose={() => setPicked(null)} />;
+  }
+  return (
+    <OutcomeRunModal
+      outcomeId={picked.id}
+      outcomeName={picked.name}
+      threadId={null}
+      onClose={() => setPicked(null)}
+    />
   );
 }

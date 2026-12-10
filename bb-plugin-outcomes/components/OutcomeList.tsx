@@ -11,11 +11,13 @@ export function OutcomeList({
   selectedId,
   onSelect,
   onNew,
+  onRun,
 }: {
   outcomes: OutcomeSummary[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onRun: (outcome: { id: string; name: string }) => void;
 }) {
   const [query, setQuery] = useState("");
   const needle = query.toLowerCase();
@@ -52,8 +54,24 @@ export function OutcomeList({
                 }`}
                 onClick={() => onSelect(outcome.id)}
               >
-                <span className="block truncate font-medium">
-                  {outcome.name === "" ? "Untitled outcome" : outcome.name}
+                <span className="flex items-center gap-1">
+                  <span className="block truncate font-medium">
+                    {outcome.name === "" ? "Untitled outcome" : outcome.name}
+                  </span>
+                  <span className="flex-1" />
+                  {outcome.enabled && (
+                    <span
+                      role="button"
+                      title="Run this Outcome (standalone)"
+                      className="rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-state-hover"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRun({ id: outcome.id, name: outcome.name });
+                      }}
+                    >
+                      ▶ Run
+                    </span>
+                  )}
                 </span>
                 <span className="block truncate text-xs text-muted-foreground">
                   {outcome.enabled ? "" : "draft · "}
