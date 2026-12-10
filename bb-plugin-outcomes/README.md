@@ -32,7 +32,14 @@ downstream plugins through the `pluginRpc` seam.
 5. **Side Effects** — bash/tool call (with timeout + retries, bb-CLI availability
    probe, stdout captured) · steer/nudge the thread · spawn a new thread
    (optionally as a Persona) · crash/fail the thread with a custom message ·
-   move the thread to a sidenav section · call a downstream plugin's RPC.
+   move the thread to a sidenav section · **raise a notice to the user** (the
+   thread stops, gets a "needs attention" unread flag + sidebar badge, a
+   timeline message is posted, and a push notification is sent — each step
+   toggleable) · **user accept/reject** (a user-driven decision point: the
+   thread stops, a decision box with the provided message and Accept/Reject
+   buttons opens in the thread's composer, and each choice carries its own
+   nested side effects — expandable downward, nesting ≤ 3 — fired as
+   continuations appended to the run record) · call a downstream plugin's RPC.
 
 ## Surfaces
 

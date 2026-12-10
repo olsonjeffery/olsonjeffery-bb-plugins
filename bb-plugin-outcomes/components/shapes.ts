@@ -86,6 +86,10 @@ export function newSideEffect(kind: SideEffect["kind"]): EditorSideEffect {
       return { kind, message: "" };
     case "moveSection":
       return { kind, sectionName: "" };
+    case "noticeUser":
+      return { kind, message: "" };
+    case "userAcceptReject":
+      return { kind, message: "", acceptEffects: [], rejectEffects: [] };
     case "pluginRpc":
       return { kind, pluginId: "", method: "", input: undefined };
   }

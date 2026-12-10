@@ -139,6 +139,11 @@ describe("fireSideEffects", () => {
       spawn: async () => "thr_new",
       failThread: async () => undefined,
       runBash: async () => ({ ok: true, stdout: "out", stderr: "", code: 0 }),
+      stopThread: async () => undefined,
+      raiseNoticeFlag: async () => "flagged",
+      notify: async () => "notification sent to desktop",
+      requestUserDecision: async () => "accept",
+      recordRunEffect: async () => undefined,
       ...overrides,
     } as unknown as EngineDeps;
     return { deps, log };
@@ -158,7 +163,7 @@ describe("fireSideEffects", () => {
           { kind: "pluginRpc", pluginId: "x", method: "y" },
         ],
       },
-      { threadId: "thr_1" },
+      { threadId: "thr_1", runId: "run_t" },
     );
     expect(results.map((r) => r.ok)).toEqual([true, true, true, true]);
     expect(results[0]?.detail).toContain("out");
@@ -181,7 +186,7 @@ describe("fireSideEffects", () => {
           { kind: "steer", message: "still goes" },
         ],
       },
-      { threadId: "thr_1" },
+      { threadId: "thr_1", runId: "run_t" },
     );
     expect(results[0]).toMatchObject({ ok: false });
     expect(results[1]).toMatchObject({ ok: true });
@@ -192,7 +197,7 @@ describe("fireSideEffects", () => {
     const results = await fireSideEffects(
       deps,
       { id: "s", label: "win", sideEffects: [{ kind: "steer", message: "go" }] },
-      { threadId: null },
+      { threadId: null, runId: "run_t" },
     );
     expect(results[0]).toMatchObject({ ok: false });
     expect(results[0]?.detail).toContain("no thread to steer");

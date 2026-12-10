@@ -18,6 +18,7 @@ import { OutcomeList } from "@/components/OutcomeList.js";
 import { OutcomeEditor } from "@/components/OutcomeEditor.js";
 import { RunsView } from "@/components/RunsView.js";
 import { OutcomeRunModal, OutcomesRunOverlay } from "@/components/RunModal.js";
+import { AcceptRejectBox, useNoticeFlags } from "@/components/DecisionBox.js";
 import { requestRun } from "@/components/run-bus.js";
 import { rpcErrorMessage, useOutcomesQuery, useOutcomesRpc } from "@/components/use-outcomes.js";
 import type { DmqlEntrySummary, OutcomeSummary } from "@/contract.js";
@@ -245,5 +246,38 @@ export default definePluginApp((app) => {
         render={(props) => <OutcomeRunModal {...props} />}
       />
     ),
+  });
+
+  // The userAcceptReject decision box: rendered where bb shows pending
+  // interactions — the thread's composer, and a parent's Active child
+  // threads card. The backend raised it with rendererId "accept-reject".
+  app.slots.pendingInteraction({
+    id: "accept-reject",
+    component: ({ interaction, submit, cancel }) => (
+      <AcceptRejectBox
+        interaction={interaction}
+        submit={submit}
+        cancel={cancel}
+      />
+    ),
+  });
+
+  // The noticeUser side effect's "needs user attention" flag: the backend
+  // marks the thread unread and writes the plugin's `notice` metadata; this
+  // draws the badge on the sidebar row until the thread is read.
+  app.slots.experimental_threadRowMetadata<Set<string>>({
+    id: "needs-attention",
+    order: 20,
+    useData({ threads }) {
+      return useNoticeFlags(threads.map((thread) => thread.id));
+    },
+    component: ({ thread, data }) => {
+      if (data === undefined || !data.has(thread.id)) return null;
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+          ⚠ needs attention
+        </span>
+      );
+    },
   });
 });

@@ -173,6 +173,22 @@ export type SideEffect =
   | { kind: "failThread"; message: string } // d. crash/fail the thread, raise a custom message
   | { kind: "moveSection"; sectionName: string } // e. move the thread's ticket to a given sidenav section (core sections; the Spools sidebar reads them)
   | {
+      kind: "noticeUser"; // f. raise a notice: attention flag + notification and/or a timeline message
+      message: string;
+      stopThread?: boolean; // default true
+      postToTimeline?: boolean; // default true
+      notify?: boolean; // default true (push-notifications plugin, optional)
+      markUnread?: boolean; // default true (unread + a "needs attention" row badge)
+    }
+  | {
+      kind: "userAcceptReject"; // g. a user-driven decision point: a decision box, then the chosen branch's side effects
+      message: string;
+      acceptEffects: SideEffect[];
+      rejectEffects: SideEffect[];
+      stopThread?: boolean; // default true: the thread stops while the box waits
+      timeoutMinutes?: number; // default 60; capped at 7 days
+    }
+  | {
       kind: "pluginRpc"; // extension: call a downstream plugin's RPC handler
       pluginId: string;
       method: string;
@@ -185,8 +201,13 @@ export const SIDE_EFFECT_KINDS = [
   "spawnThread",
   "failThread",
   "moveSection",
+  "noticeUser",
+  "userAcceptReject",
   "pluginRpc",
 ] as const;
+
+/** How deeply a side effect may nest (userAcceptReject branches). */
+export const SIDE_EFFECT_MAX_DEPTH = 3;
 
 /** One Outcome, exactly as stored: one rich JSON blob. */
 export interface Outcome {
@@ -383,9 +404,14 @@ function normalizeTriggerRule(raw: unknown, index: number): TriggerRule {
   }
 }
 
-function normalizeSideEffect(raw: unknown, what: string): SideEffect {
+function normalizeSideEffect(raw: unknown, what: string, depth = 0): SideEffect {
   if (!isJsonObject(raw) || typeof raw["kind"] !== "string") {
     throw new OutcomeError(`A ${what} side effect must be an object with a "kind".`);
+  }
+  if (depth > SIDE_EFFECT_MAX_DEPTH) {
+    throw new OutcomeError(
+      `A ${what} side effect nests deeper than ${SIDE_EFFECT_MAX_DEPTH} levels (userAcceptReject branches).`,
+    );
   }
   switch (raw["kind"] as string) {
     case "bash": {
@@ -411,6 +437,53 @@ function normalizeSideEffect(raw: unknown, what: string): SideEffect {
       return { kind: "failThread", message: assertNonEmptyString(raw["message"], `${what} failThread side effect's message`, { max: 20_000 }) };
     case "moveSection":
       return { kind: "moveSection", sectionName: assertNonEmptyString(raw["sectionName"], `${what} moveSection side effect's sectionName`, { max: 120 }) };
+    case "noticeUser": {
+      const message = assertNonEmptyString(raw["message"], `${what} noticeUser side effect's message`, { max: 20_000 });
+      const flag = (key: string, fallback: boolean): boolean | undefined => {
+        const value = raw[key];
+        return value === undefined ? undefined : value === true;
+      };
+      return {
+        kind: "noticeUser",
+        message,
+        stopThread: flag("stopThread", true),
+        postToTimeline: flag("postToTimeline", true),
+        notify: flag("notify", true),
+        markUnread: flag("markUnread", true),
+      };
+    }
+    case "userAcceptReject": {
+      const message = assertNonEmptyString(raw["message"], `${what} userAcceptReject side effect's message`, { max: 20_000 });
+      const acceptEffects = raw["acceptEffects"];
+      const rejectEffects = raw["rejectEffects"];
+      if (!Array.isArray(acceptEffects) || acceptEffects.length > 20) {
+        throw new OutcomeError(`The ${what} userAcceptReject side effect needs an "acceptEffects" array of 0..20 side effects.`);
+      }
+      if (!Array.isArray(rejectEffects) || rejectEffects.length > 20) {
+        throw new OutcomeError(`The ${what} userAcceptReject side effect needs a "rejectEffects" array of 0..20 side effects.`);
+      }
+      const timeoutMinutes = raw["timeoutMinutes"];
+      if (
+        timeoutMinutes !== undefined &&
+        (typeof timeoutMinutes !== "number" || !Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0 || timeoutMinutes > 7 * 24 * 60)
+      ) {
+        throw new OutcomeError(
+          `The ${what} userAcceptReject side effect's timeoutMinutes must be a number between 0 and ${7 * 24 * 60} (seven days).`,
+        );
+      }
+      return {
+        kind: "userAcceptReject",
+        message,
+        acceptEffects: acceptEffects.map((effect, i) =>
+          normalizeSideEffect(effect, `${what} accept branch side effect ${i + 1}`, depth + 1),
+        ),
+        rejectEffects: rejectEffects.map((effect, i) =>
+          normalizeSideEffect(effect, `${what} reject branch side effect ${i + 1}`, depth + 1),
+        ),
+        stopThread: raw["stopThread"] === undefined ? true : raw["stopThread"] === true,
+        ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+      };
+    }
     case "pluginRpc": {
       const pluginId = assertNonEmptyString(raw["pluginId"], `${what} pluginRpc side effect's pluginId`);
       const method = assertNonEmptyString(raw["method"], `${what} pluginRpc side effect's method`);
@@ -570,5 +643,7 @@ export const SIDE_EFFECT_LABELS: Record<(typeof SIDE_EFFECT_KINDS)[number], stri
   spawnThread: "Spawn thread",
   failThread: "Crash / fail thread",
   moveSection: "Move to sidenav section",
+  noticeUser: "Raise notice to user",
+  userAcceptReject: "User accept / reject",
   pluginRpc: "Plugin RPC (extension)",
 };

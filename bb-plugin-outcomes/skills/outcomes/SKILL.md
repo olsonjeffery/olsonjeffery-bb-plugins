@@ -68,8 +68,16 @@ bb outcomes status [--json]               # trigger-system state (settings)
   `spawnThread` (prompt, optional personaId — the new thread binds to the
   persona through the Personas mention-pill binding), `failThread` (custom
   message raised, then the thread stops), `moveSection` (exact sidenav section
-  name), `pluginRpc` (pluginId + method + input — the extension seam for
-  downstream plugins).
+  name), `noticeUser` (a needs-user-attention flag: the thread is marked
+  unread + badged, a timeline message is posted, a push notification is sent,
+  and the thread stops — each step toggleable), `userAcceptReject` (a
+  user-driven decision point: the thread stops and a decision box with the
+  provided message and Accept/Reject buttons opens in the thread's composer;
+  each branch carries its own nested side effects, fired as continuations
+  that append to the run record), `pluginRpc` (pluginId + method + input —
+  the extension seam for downstream plugins). `userAcceptReject` branches may
+  nest (depth ≤ 3); the box waits up to `timeoutMinutes` (default 60, cap 7
+  days) and dismiss/expiry records a no-branch-fired result.
 
 ## UI
 

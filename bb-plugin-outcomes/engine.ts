@@ -129,6 +129,28 @@ export interface EngineDeps {
     persona: { id: string; name: string } | null,
   ) => Promise<string | null>;
   failThread: (threadId: string, message: string) => Promise<void>;
+  /** Plain stop, without a raised message (the notice/decision side effects use it). */
+  stopThread: (threadId: string) => Promise<void>;
+  /**
+   * The "needs user attention" flag: mark the thread unread and write the
+   * plugin's metadata notice (the frontend draws the row badge from it).
+   */
+  raiseNoticeFlag: (threadId: string, message: string, runId: string) => Promise<string>;
+  /** Push a notification through the push-notifications plugin (optional). */
+  notify: (title: string, body: string, threadId: string | null) => Promise<string>;
+  /**
+   * The user decision box: raise it (renderer "accept-reject") and await the
+   * user's answer. Resolves "accept"/"reject" on submit, null on dismiss or
+   * expiry. This call waits as long as the box is open — callers run it in a
+   * continuation, never inline in the run record's path.
+   */
+  requestUserDecision: (
+    threadId: string,
+    message: string,
+    timeoutMs: number,
+  ) => Promise<"accept" | "reject" | null>;
+  /** Append a continuation result to a stored run record (the run already closed). */
+  recordRunEffect: (runId: string, result: SideEffectResult) => Promise<void>;
   sections: () => Promise<Array<{ id: string; name: string }>>;
   moveThread: (threadId: string, sectionId: string) => Promise<void>;
   pluginRpc: (
@@ -239,6 +261,10 @@ function describeSideEffect(effect: SideEffect, slotLabel: string): string {
       return "crash/fail thread";
     case "moveSection":
       return `move to section "${effect.sectionName}"`;
+    case "noticeUser":
+      return "raise notice to user";
+    case "userAcceptReject":
+      return "user accept/reject decision";
     case "pluginRpc":
       return `plugin rpc ${effect.pluginId}/${effect.method}`;
   }
@@ -248,7 +274,7 @@ function describeSideEffect(effect: SideEffect, slotLabel: string): string {
 export async function fireSideEffects(
   deps: EngineDeps,
   slot: OutcomeSlot | null,
-  context: { threadId: string | null },
+  context: { threadId: string | null; runId: string },
 ): Promise<SideEffectResult[]> {
   const results: SideEffectResult[] = [];
   if (slot === null) return results;
@@ -269,7 +295,7 @@ export async function fireSideEffects(
 async function fireSideEffect(
   deps: EngineDeps,
   effect: SideEffect,
-  context: { threadId: string | null },
+  context: { threadId: string | null; runId: string },
 ): Promise<string> {
   switch (effect.kind) {
     case "bash": {
@@ -326,6 +352,111 @@ async function fireSideEffect(
       }
       await deps.moveThread(context.threadId, section.id);
       return `moved to section "${section.name}"`;
+    }
+    case "noticeUser": {
+      const steps: string[] = [];
+      const failures: string[] = [];
+      if (context.threadId !== null) {
+        if (effect.markUnread ?? true) {
+          try {
+            steps.push(await deps.raiseNoticeFlag(context.threadId, effect.message, context.runId));
+          } catch (cause) {
+            failures.push(`attention flag: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
+        if (effect.postToTimeline ?? true) {
+          try {
+            await deps.steer(
+              context.threadId,
+              `[Outcomes] Needs your attention — ${effect.message}`,
+            );
+            steps.push("notice message posted to the thread's timeline");
+          } catch (cause) {
+            failures.push(`timeline message: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
+        if (effect.stopThread ?? true) {
+          try {
+            await deps.stopThread(context.threadId);
+            steps.push("thread stopped");
+          } catch (cause) {
+            failures.push(`stop: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        }
+      }
+      if (effect.notify ?? true) {
+        try {
+          steps.push(await deps.notify("Outcomes needs your attention", effect.message, context.threadId));
+        } catch (cause) {
+          failures.push(`notification: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      }
+      if (steps.length === 0 && failures.length > 0) {
+        throw new Error(failures.join("; "));
+      }
+      const note = failures.length > 0 ? ` (with failures: ${failures.join("; ")})` : "";
+      return steps.join("; ") + note;
+    }
+    case "userAcceptReject": {
+      // The plan: the step stops the thread and AWAITS the user. The wait
+      // never blocks the run record — the box opens, the record closes with
+      // "awaiting", and the chosen branch's effects append to the record as
+      // continuation results. The box renders in a thread's composer, so a
+      // thread is required.
+      if (context.threadId === null) {
+        throw new Error(
+          "no thread to raise the decision box in: run the Outcome against a thread for userAcceptReject side effects",
+        );
+      }
+      if (context.threadId !== null && (effect.stopThread ?? true)) {
+        try {
+          await deps.stopThread(context.threadId);
+        } catch (cause) {
+          deps.log.warn(
+            `userAcceptReject stop failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          );
+        }
+      }
+      const timeoutMs = (effect.timeoutMinutes ?? 60) * 60_000;
+      void (async () => {
+        try {
+          const answer = await deps.requestUserDecision(context.threadId ?? "", effect.message, timeoutMs);
+          if (answer === null) {
+            await deps.recordRunEffect(context.runId, {
+              kind: effect.kind,
+              label: "user accept/reject decision",
+              ok: false,
+              detail: "the decision box was dismissed or expired without an answer; no branch fired",
+            });
+            return;
+          }
+          const branch = answer === "accept" ? effect.acceptEffects : effect.rejectEffects;
+          const results = await fireSideEffects(
+            deps,
+            { id: `decision-${answer}`, label: `user chose ${answer}`, sideEffects: branch },
+            context,
+          );
+          for (const result of results) {
+            await deps.recordRunEffect(context.runId, result);
+          }
+          await deps.recordRunEffect(context.runId, {
+            kind: effect.kind,
+            label: "user accept/reject decision",
+            ok: true,
+            detail: `the user chose ${answer}; ${results.length} branch side effect(s) fired`,
+          });
+        } catch (cause) {
+          await deps
+            .recordRunEffect(context.runId, {
+              kind: effect.kind,
+              label: "user accept/reject decision",
+              ok: false,
+              detail: `decision continuation failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+            })
+            .catch(() => undefined);
+        }
+      })();
+      return `decision box raised${context.threadId !== null ? " (thread stopped)" : ""}; awaiting the user's accept/reject — the chosen branch's side effects will append to this run`;
     }
     case "pluginRpc": {
       const result = await deps.pluginRpc(effect.pluginId, effect.method, effect.input);
@@ -617,6 +748,7 @@ export async function executeOutcome(
     record.slotLabel = routingAnswer.slot?.label ?? null;
     record.sideEffectResults = await fireSideEffects(deps, routingAnswer.slot, {
       threadId: options.threadId,
+      runId,
     });
     record.status = "success";
   } catch (cause) {

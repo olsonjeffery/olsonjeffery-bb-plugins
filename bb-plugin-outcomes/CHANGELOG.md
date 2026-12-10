@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0
+
+- **Raise Notice to User** (`noticeUser`) side effect: stops the thread (toggle),
+  puts a "needs user attention" flag on it (mark-unread + a ⚠ needs-attention
+  badge on the sidebar row, drawn from the plugin's thread metadata and cleared
+  when the thread is read), posts the provided message to the timeline
+  (toggle), and sends a push notification through the push-notifications plugin
+  (toggle). Each step's failure is named in the run record.
+- **User Accept/Reject** (`userAcceptReject`) side effect: a user-driven
+  decision point — the thread stops while a decision box (the provided message
+  with Accept/Reject buttons, plus Dismiss) opens in the thread's composer via
+  `bb.ui.requestInput` (renderer "accept-reject"); each choice carries its own
+  nested side effects (editor expands them downward; nesting capped at 3), and
+  the chosen branch fires as a continuation that appends its results to the
+  stored run record. Dismissal or expiry records a no-branch-fired result; the
+  wait defaults to 60 minutes and is capped at seven days.
+- Editor: reusable nested side-effect lists; the accept/reject branches render
+  as two expanded columns under the decision box's fields.
+- 11 new tests (normalization with recursion + depth cap, notice steps and
+  failure naming, the decision box's continuation and dismissal paths).
+
 ## 0.1.0
 
 First release.

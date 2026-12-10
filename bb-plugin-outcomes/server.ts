@@ -413,6 +413,66 @@ export default async function plugin(bb: BbPluginApi) {
       const thread = await bb.sdk.threads.spawn(spawnArgs as never);
       return thread.id;
     },
+    stopThread: async (threadId) => {
+      await bb.sdk.threads.stop({ threadId });
+    },
+    raiseNoticeFlag: async (threadId, message, runId) => {
+      // The attention flag: unread (the row draws attention the sidebar
+      // already styles) plus the plugin's metadata notice, which the
+      // frontend's thread-row metadata renders as a "Needs attention" badge.
+      // The badge clears when the thread is read (the listener below).
+      await bb.sdk.threads.markUnread({ threadId });
+      await bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        set: { notice: { message, at: Date.now(), runId } },
+      });
+      return "thread marked unread with a needs-attention flag";
+    },
+    notify: async (title, body, threadId) => {
+      try {
+        const read = await bb.sdk.plugins.callRpc<{ channels?: unknown }>({
+          pluginId: "push-notifications",
+          method: "notifications.send",
+          input: { title, body, ...(threadId !== null ? { threadId } : {}) } as never,
+          outputSchema: z.object({ ok: z.literal(true), channels: z.array(z.string()) }).passthrough() as never,
+        });
+        const channels = Array.isArray(read.channels) ? read.channels.join(", ") : "";
+        return channels === "" ? "notification sent (no channel delivered)" : `notification sent to ${channels}`;
+      } catch {
+        return "notification skipped (the push-notifications plugin is unavailable)";
+      }
+    },
+    requestUserDecision: async (threadId, message, timeoutMs) => {
+      const result = await bb.ui.requestInput(
+        {
+          threadId,
+          rendererId: "accept-reject",
+          title: "Outcome decision",
+          payload: { message },
+          timeoutMs,
+          presentation: {
+            label: {
+              pending: "Waiting for a decision",
+              completed: "Decision recorded",
+            },
+          },
+        },
+        {},
+      );
+      if (result.outcome !== "submitted") return null;
+      const value = result.value;
+      if (isJsonObject(value) && (value["decision"] === "accept" || value["decision"] === "reject")) {
+        return value["decision"];
+      }
+      return null;
+    },
+    recordRunEffect: async (runId, result) => {
+      const stored = await jsonKv.get<RunRecord>(`${RUN_KEY}${runId}`);
+      if (stored === null) return;
+      stored.sideEffectResults.push(result);
+      stored.finishedAt = Date.now();
+      await jsonKv.set(`${RUN_KEY}${runId}`, stored);
+    },
     failThread: async (threadId, message) => {
       // Raise the custom message to the user first (visible when the thread
       // is mid-turn), then stop the thread.
@@ -714,6 +774,25 @@ export default async function plugin(bb: BbPluginApi) {
         bb.log.warn(`interaction trigger evaluation failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
     })();
+  });
+
+  // The "needs attention" flag clears when the thread is read: the user
+  // opened it (or marked it read), so the row badge goes away.
+  bb.events.on("experimental_thread.read", ({ thread }) => {
+    void bb.sdk.threads
+      .getPluginMetadata({ threadId: thread.id })
+      .then((metadata) => {
+        if (metadata === null || metadata["notice"] === undefined) return;
+        return bb.sdk.threads.updatePluginMetadata({
+          threadId: thread.id,
+          remove: ["notice"],
+        });
+      })
+      .catch((cause) => {
+        bb.log.debug(
+          `notice-flag clear failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      });
   });
 
   // stringMatch over fresh agent output: the events stream notifies at most

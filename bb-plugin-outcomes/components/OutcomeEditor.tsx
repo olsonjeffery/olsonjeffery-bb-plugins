@@ -618,35 +618,70 @@ function SlotEditor({
           </Button>
         )}
       </div>
-      <ul className="mt-1 space-y-1">
-        {slot.sideEffects.map((effect, index) => (
-          <li key={index} className="flex items-center gap-2 text-xs">
-            <span className="rounded bg-muted px-1.5 py-0.5">{effect.kind}</span>
+      <div className="mt-1">
+        <SideEffectList
+          effects={slot.sideEffects}
+          onChange={(effects) => onChange({ ...slot, sideEffects: effects })}
+          what={`${label} side effect`}
+          depth={1}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One side effect's list, reusable at any nesting depth (the slot's effects,
+ * and a userAcceptReject branch's effects). `depth` gates how deep the
+ * editor lets userAcceptReject nest; the server normalizer enforces the
+ * same cap.
+ */
+function SideEffectList({
+  effects,
+  onChange,
+  what,
+  depth,
+}: {
+  effects: SideEffect[];
+  onChange: (next: SideEffect[]) => void;
+  what: string;
+  depth: number;
+}) {
+  return (
+    <div className="space-y-1">
+      <ul className="space-y-1">
+        {effects.map((effect, index) => (
+          <li key={index} className="rounded border border-border/60 p-1.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded bg-muted px-1.5 py-0.5">{effect.kind}</span>
+              <div className="flex-1" />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6"
+                onClick={() => onChange(effects.filter((_, i) => i !== index))}
+              >
+                ✕
+              </Button>
+            </div>
             <SideEffectFields
               effect={effect}
-              onChange={(next) => onChange({ ...slot, sideEffects: slot.sideEffects.map((e, i) => (i === index ? next : e)) })}
+              depth={depth}
+              onChange={(next) => onChange(effects.map((e, i) => (i === index ? next : e)))}
             />
-            <div className="flex-1" />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6"
-              onClick={() => onChange({ ...slot, sideEffects: slot.sideEffects.filter((_, i) => i !== index) })}
-            >
-              ✕
-            </Button>
           </li>
         ))}
       </ul>
-      <div className="mt-1">
+      <div>
         <NativeSelect
           className="h-7 text-xs"
           value=""
+          title={`add a ${what}`}
           onChange={(event) => {
             const raw = event.target.value;
             if (raw === "") return;
             const kind = raw as SideEffect["kind"];
-            onChange({ ...slot, sideEffects: [...slot.sideEffects, newSideEffect(kind)] });
+            onChange([...effects, newSideEffect(kind)]);
           }}
         >
           <option value="">+ add side effect…</option>
@@ -655,7 +690,9 @@ function SlotEditor({
           <option value="spawnThread">c. Spawn new thread</option>
           <option value="failThread">d. Crash / fail thread</option>
           <option value="moveSection">e. Move to sidenav section</option>
-          <option value="pluginRpc">f. Plugin RPC (extension)</option>
+          <option value="noticeUser">f. Raise notice to user</option>
+          {depth < 2 && <option value="userAcceptReject">g. User accept / reject</option>}
+          <option value="pluginRpc">h. Plugin RPC (extension)</option>
         </NativeSelect>
       </div>
     </div>
@@ -665,9 +702,11 @@ function SlotEditor({
 function SideEffectFields({
   effect,
   onChange,
+  depth,
 }: {
   effect: SideEffect;
   onChange: (next: SideEffect) => void;
+  depth: number;
 }) {
   switch (effect.kind) {
     case "bash":
@@ -724,6 +763,103 @@ function SideEffectFields({
           placeholder="sidenav section name (exact)"
           onChange={(event) => onChange({ ...effect, sectionName: event.target.value })}
         />
+      );
+    case "noticeUser":
+      return (
+        <div className="flex-1 space-y-1">
+          <Input
+            className="h-6 text-xs"
+            value={effect.message}
+            placeholder="the notice message raised to the user"
+            onChange={(event) => onChange({ ...effect, message: event.target.value })}
+          />
+          <div className="flex gap-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={effect.stopThread ?? true}
+                onChange={(event) => onChange({ ...effect, stopThread: event.target.checked })}
+              />
+              stop thread
+            </label>
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={effect.postToTimeline ?? true}
+                onChange={(event) => onChange({ ...effect, postToTimeline: event.target.checked })}
+              />
+              timeline message
+            </label>
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={effect.notify ?? true}
+                onChange={(event) => onChange({ ...effect, notify: event.target.checked })}
+              />
+              push notification
+            </label>
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={effect.markUnread ?? true}
+                onChange={(event) => onChange({ ...effect, markUnread: event.target.checked })}
+              />
+              attention flag
+            </label>
+          </div>
+        </div>
+      );
+    case "userAcceptReject":
+      return (
+        <div className="flex-1 space-y-1">
+          <Input
+            className="h-6 text-xs"
+            value={effect.message}
+            placeholder="the decision box's message"
+            onChange={(event) => onChange({ ...effect, message: event.target.value })}
+          />
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={effect.stopThread ?? true}
+                onChange={(event) => onChange({ ...effect, stopThread: event.target.checked })}
+              />
+              stop thread while waiting
+            </label>
+            <label className="flex items-center gap-1">
+              wait
+              <Input
+                className="h-6 w-14 text-xs"
+                type="number"
+                min={1}
+                value={effect.timeoutMinutes ?? 60}
+                onChange={(event) => onChange({ ...effect, timeoutMinutes: Number(event.target.value) || 60 })}
+              />
+              min for an answer
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded border border-border/60 p-1.5">
+              <p className="mb-1 text-xs font-medium text-emerald-600">Accept branch</p>
+              <SideEffectList
+                effects={effect.acceptEffects}
+                onChange={(acceptEffects) => onChange({ ...effect, acceptEffects })}
+                what="accept branch"
+                depth={depth + 1}
+              />
+            </div>
+            <div className="rounded border border-border/60 p-1.5">
+              <p className="mb-1 text-xs font-medium text-destructive">Reject branch</p>
+              <SideEffectList
+                effects={effect.rejectEffects}
+                onChange={(rejectEffects) => onChange({ ...effect, rejectEffects })}
+                what="reject branch"
+                depth={depth + 1}
+              />
+            </div>
+          </div>
+        </div>
       );
     case "pluginRpc":
       return (
