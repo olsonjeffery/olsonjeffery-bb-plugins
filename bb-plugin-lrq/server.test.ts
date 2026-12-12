@@ -1,0 +1,277 @@
+// server.test.ts — the LRQ server against the fake plugin host: save/list/
+// delete, park FIFO, top-pool parking, shift out, move into the top pool,
+// the CLI's mark resolutions, the rosters, and the sweep's pruning.
+
+import { beforeEach, describe, expect, it } from "vitest";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import plugin from "./server.js";
+import type { rpcContract } from "./contract.js";
+
+type Contract = typeof rpcContract;
+type Output<M extends keyof Contract> = ReturnType<Contract[M]["output"]["parse"]>;
+
+/** The fake host's callRpc, validated against the contract's output schemas. */
+function rpc<M extends keyof Contract>(host: Host, method: M, input: unknown): Promise<Output<M>> {
+  return host.harness.behavior.callRpc(method, input) as Promise<Output<M>>;
+}
+
+interface FakeThread {
+  id: string;
+  title: string | null;
+  status: string;
+  metadata: Record<string, unknown> | null;
+}
+
+function makeHost(threads: FakeThread[] = []) {
+  const store = new Map<string, FakeThread>(threads.map((thread) => [thread.id, thread]));
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "lrq",
+    sdk: {
+      threads: {
+        get: async ({ threadId }: { threadId: string }) => {
+          const thread = store.get(threadId);
+          if (thread === undefined) throw new Error(`thread_not_found: ${threadId}`);
+          return makeThreadResponse({
+            id: thread.id,
+            title: thread.title,
+            status: thread.status as never,
+          });
+        },
+        list: async () => [...store.values()].map((thread) => ({ id: thread.id })),
+        getPluginMetadata: async ({ threadId }: { threadId: string }) =>
+          store.get(threadId)?.metadata ?? null,
+        updatePluginMetadata: async ({
+          threadId,
+          set,
+          remove,
+        }: {
+          threadId: string;
+          set?: Record<string, unknown>;
+          remove?: string[];
+        }) => {
+          const thread = store.get(threadId);
+          if (thread === undefined) throw new Error(`thread_not_found: ${threadId}`);
+          const metadata = { ...(thread.metadata ?? {}) };
+          for (const key of remove ?? []) delete metadata[key];
+          Object.assign(metadata, set ?? {});
+          thread.metadata = metadata;
+          return metadata;
+        },
+        update: async () => ({}),
+        stop: async () => ({}),
+        send: async () => ({}),
+        markUnread: async () => ({}),
+        experimental_listPluginMetadata: async ({ threadIds }: { threadIds: readonly string[] }) => ({
+          threads: threadIds
+            .map((threadId) => ({ threadId, metadata: store.get(threadId)?.metadata ?? null }))
+            .filter((row) => row.metadata !== null),
+        }),
+      },
+      providers: {
+        list: async () => [
+          { id: "codex", displayName: "Codex", available: true },
+          { id: "gone", displayName: "Gone", available: false },
+        ],
+        models: async () => ({
+          models: [
+            {
+              id: "m1",
+              model: "gpt-5",
+              displayName: "GPT-5",
+              isDefault: true,
+              defaultReasoningEffort: "medium",
+              description: "",
+              reasoningDiscovery: "unknown",
+            },
+          ],
+          modelLoadError: null,
+        }),
+      },
+      plugins: {
+        callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) => {
+          if (pluginId === "outcomes" && method === "runnableOutcomes") {
+            return { outcomes: [{ id: "oc_1", name: "Judge", icon: "Target" }] };
+          }
+          if (pluginId === "outcomes" && method === "execute") {
+            return { run: { id: "run_1", status: "success", slotLabel: "done" } };
+          }
+          if (pluginId === "personas" && method === "listPersonas") {
+            return { personas: [{ id: "per_1", name: "Worker", emoji: "🤖" }] };
+          }
+          throw new Error(`plugin_not_found: ${pluginId}`);
+        },
+      },
+    },
+  });
+  return { bb, harness, store };
+}
+
+async function load() {
+  const host = makeHost([
+    { id: "th_a", title: "Alpha", status: "idle", metadata: null },
+    { id: "th_b", title: "Beta", status: "idle", metadata: null },
+  ]);
+  await plugin(host.bb);
+  return host;
+}
+
+type Host = Awaited<ReturnType<typeof load>>;
+
+async function saveLrq(host: Host, overrides: Record<string, unknown> = {}) {
+  const saved = await rpc(host, "saveLrq", {
+    lrq: {
+      name: "Nightly",
+      resource: { providerId: "codex", model: "gpt-5" },
+      ...overrides,
+    },
+  });
+  return saved.lrq;
+}
+
+describe("the LRQ server", () => {
+  let host: Host;
+
+  beforeEach(async () => {
+    host = await load();
+  });
+
+  it("saves, lists, and deletes an LRQ", async () => {
+    const lrq = await saveLrq(host);
+    expect(lrq.name).toBe("Nightly");
+    expect(lrq.topPoolSize).toBe(1);
+
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs).toHaveLength(1);
+
+    const deleted = await rpc(host, "deleteLrq", { id: lrq.id });
+    expect(deleted.deleted).toBe(true);
+    expect((await rpc(host, "listLrqs", null)).lrqs).toHaveLength(0);
+  });
+
+  it("rejects an LRQ without a resource", async () => {
+    await expect(
+      rpc(host, "saveLrq", {
+        lrq: { name: "Bad", resource: { providerId: "", model: "" } },
+      }),
+    ).rejects.toThrow(/provider/i);
+  });
+
+  it("parks a thread FIFO and reports its queue position", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+
+    const first = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(first.position).toBe("top-pool");
+    expect(first.index).toBe(0);
+    const second = await rpc(host, "queueStatus", { threadId: "th_b" });
+    expect(second.position).toBe("queued");
+    expect(second.index).toBe(1);
+
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs[0]?.queued.map((entry) => entry.threadId)).toEqual(["th_a", "th_b"]);
+  });
+
+  it("parks at the head with top: true", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b", top: true });
+    const head = await rpc(host, "queueStatus", { threadId: "th_b" });
+    const tail = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(head.index).toBeLessThan(tail.index ?? 0);
+    expect(head.position).toBe("top-pool");
+  });
+
+  it("shifts a thread out", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    const removed = await rpc(host, "shiftOut", { threadId: "th_a" });
+    expect(removed.removed).toBe(true);
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("none");
+    expect((await rpc(host, "shiftOut", { threadId: "th_a" })).removed).toBe(false);
+  });
+
+  it("moves a parked thread into the top pool", async () => {
+    const lrq = await saveLrq(host, { topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    const moved = await rpc(host, "moveIntoTopPool", { threadId: "th_b" });
+    expect(moved.moved).toBe(true);
+    expect(moved.index).toBe(0);
+    const status = await rpc(host, "queueStatus", { threadId: "th_b" });
+    expect(status.position).toBe("top-pool");
+  });
+
+  it("deleting an LRQ unparks its threads", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "deleteLrq", { id: lrq.id });
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("none");
+  });
+
+  it("resolves a thread through the CLI's mark command", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    const done = await host.harness.behavior.runCli([
+      "mark",
+      "th_a",
+      "--resolution",
+      "done",
+      "--message",
+      "ship it",
+    ]);
+    expect(done.exitCode).toBe(0);
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("done");
+    expect(host.store.get("th_a")?.metadata?.["lrq"]).toMatchObject({ resolution: "done" });
+  });
+
+  it("the CLI lists, pushes, shifts, and reports status", async () => {
+    const lrq = await saveLrq(host);
+    const pushed = await host.harness.behavior.runCli([
+      "push",
+      "th_a",
+      "--lrq",
+      lrq.id,
+    ]);
+    expect(pushed.exitCode).toBe(0);
+    const status = await host.harness.behavior.runCli(["status", "th_a", "--json"]);
+    expect(status.exitCode).toBe(0);
+    const parsed = JSON.parse(status.stdout) as { position: string };
+    expect(parsed.position).toBe("top-pool");
+    const list = await host.harness.behavior.runCli(["list"]);
+    expect(list.stdout).toContain("Nightly");
+    const shifted = await host.harness.behavior.runCli(["shift", "th_a"]);
+    expect(shifted.exitCode).toBe(0);
+    expect(shifted.stdout).toContain("Shifted");
+  });
+
+  it("offers the resource, outcome, and persona rosters", async () => {
+    const resources = await rpc(host, "agentOptions", null);
+    expect(resources.options).toHaveLength(1);
+    expect(resources.options[0]).toMatchObject({ providerId: "codex", model: "gpt-5" });
+    const outcomes = await rpc(host, "outcomeOptions", null);
+    expect(outcomes.outcomes).toHaveLength(1);
+    const personas = await rpc(host, "personaOptions", null);
+    expect(personas.personas).toHaveLength(1);
+  });
+
+  it("reports dependency status", async () => {
+    const status = await rpc(host, "status", null);
+    expect(status.outcomesAvailable).toBe(true);
+    expect(status.personasAvailable).toBe(true);
+    expect(status.lrqCount).toBe(0);
+  });
+
+  it("the sweep prunes vanished threads", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    host.store.delete("th_a");
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs[0]?.queued).toHaveLength(1);
+    expect(list.lrqs[0]?.queued[0]?.threadId).toBe("th_b");
+  });
+});
