@@ -63,7 +63,11 @@ bb outcomes status [--json]               # trigger-system state (settings)
   ascending point slot per spectrum position plus below-threshold. The answer's
   confidence (read defensively from the response, defaulting to 1.0) must meet
   the threshold or the below-threshold slot fires.
-- **Side effects** per slot (0..20): `bash` (command, timeoutMs/retries
+- **Side effects** per slot (0..20): every side effect's string inputs
+  substitute the **`@thread_id` token** with the running thread's ID at fire
+  time (e.g. pass the thread ID to a bash call); with no thread in the run
+  the token is left as-is, and the run record's bash result notes the
+  substitution either way. `bash` (command, timeoutMs/retries
   settings, stdout captured into the record), `steer` (message into the thread),
   `spawnThread` (prompt, optional personaId — the new thread binds to the
   persona through the Personas mention-pill binding), `failThread` (custom

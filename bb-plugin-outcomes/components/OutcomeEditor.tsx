@@ -714,7 +714,7 @@ function SideEffectFields({
         <Input
           className="h-6 flex-1 text-xs"
           value={effect.command}
-          placeholder="bash -lc '…' (the running bb CLI is on PATH)"
+          placeholder="bash -lc '…' (bb CLI is on PATH; @thread_id → thread id)"
           onChange={(event) => onChange({ ...effect, command: event.target.value })}
         />
       );

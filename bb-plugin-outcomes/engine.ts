@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import {
   isJsonObject,
   type JsonObject,
+  type JsonValue,
   type Outcome,
   type OutcomeSlot,
   type SideEffect,
@@ -249,6 +250,70 @@ export function buildRuntimeState(stateParts: string[], extra?: string): string 
 
 // ---- Side effects ----------------------------------------------------------
 
+// ---- The @thread_id token --------------------------------------------------
+
+/** The token substituted with the running thread's ID in side-effect inputs. */
+export const THREAD_ID_TOKEN = "@thread_id";
+
+/**
+ * Replace every `@thread_id` in `text` with `threadId`. With no thread in
+ * the run the text passes through untouched — the run record's note says so.
+ */
+export function substituteThreadTokens(text: string, threadId: string | null): string {
+  if (threadId === null || !text.includes(THREAD_ID_TOKEN)) return text;
+  return text.split(THREAD_ID_TOKEN).join(threadId);
+}
+
+/**
+ * Substitute the token through one side effect's inputs: the bash command,
+ * the steer/notice/decision messages, the spawned thread's prompt, and the
+ * pluginRpc input (deep — strings inside nested objects and arrays).
+ * userAcceptReject branches are NOT walked here: they fire through
+ * fireSideEffects as continuations and are substituted there.
+ */
+export function applyThreadIdTokens(
+  effect: SideEffect,
+  threadId: string | null,
+): { effect: SideEffect; tokenUsed: boolean } {
+  let tokenUsed = false;
+  const sub = (text: string): string => {
+    if (text.includes(THREAD_ID_TOKEN)) tokenUsed = true;
+    return substituteThreadTokens(text, threadId);
+  };
+  const deep = (value: unknown): unknown => {
+    if (typeof value === "string") return sub(value);
+    if (Array.isArray(value)) return value.map(deep);
+    if (isJsonObject(value)) {
+      const out: JsonObject = {};
+      for (const [key, item] of Object.entries(value)) out[key] = deep(item) as JsonValue;
+      return out;
+    }
+    return value;
+  };
+  switch (effect.kind) {
+    case "bash":
+      return { effect: { ...effect, command: sub(effect.command) }, tokenUsed };
+    case "steer":
+      return { effect: { ...effect, message: sub(effect.message) }, tokenUsed };
+    case "spawnThread":
+      return { effect: { ...effect, prompt: sub(effect.prompt) }, tokenUsed };
+    case "failThread":
+      return { effect: { ...effect, message: sub(effect.message) }, tokenUsed };
+    case "noticeUser":
+      return { effect: { ...effect, message: sub(effect.message) }, tokenUsed };
+    case "userAcceptReject":
+      return { effect: { ...effect, message: sub(effect.message) }, tokenUsed };
+    case "pluginRpc":
+      return {
+        effect:
+          effect.input === undefined ? effect : { ...effect, input: deep(effect.input) as JsonObject },
+        tokenUsed,
+      };
+    case "moveSection":
+      return { effect, tokenUsed };
+  }
+}
+
 function describeSideEffect(effect: SideEffect, slotLabel: string): string {
   switch (effect.kind) {
     case "bash":
@@ -278,14 +343,24 @@ export async function fireSideEffects(
 ): Promise<SideEffectResult[]> {
   const results: SideEffectResult[] = [];
   if (slot === null) return results;
-  for (const effect of slot.sideEffects) {
-    const label = describeSideEffect(effect, slot.label);
+  for (const rawEffect of slot.sideEffects) {
+    const label = describeSideEffect(rawEffect, slot.label);
+    // The @thread_id token: every side-effect input carrying it is rewritten
+    // with the running thread's ID before firing, and the record's detail
+    // notes the swap (or the no-thread pass-through) so the run stays legible.
+    const tokens = applyThreadIdTokens(rawEffect, context.threadId);
+    const effect = tokens.effect;
+    const tokenNote = tokens.tokenUsed
+      ? context.threadId !== null
+        ? ` (note: ${THREAD_ID_TOKEN} → ${context.threadId})`
+        : ` (note: ${THREAD_ID_TOKEN} left as-is — no thread in this run)`
+      : "";
     try {
       const detail = await fireSideEffect(deps, effect, context);
-      results.push({ kind: effect.kind, label, ok: true, detail });
+      results.push({ kind: effect.kind, label, ok: true, detail: detail + tokenNote });
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
-      results.push({ kind: effect.kind, label, ok: false, detail });
+      results.push({ kind: effect.kind, label, ok: false, detail: detail + tokenNote });
       deps.log.warn(`side effect failed (${label}): ${detail}`);
     }
   }

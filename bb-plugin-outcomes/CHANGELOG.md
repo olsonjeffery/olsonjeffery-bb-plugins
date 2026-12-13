@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2
+
+- **`@thread_id` token in side-effect inputs**: every side effect's string
+  inputs (the bash command, steer/notice/decision messages, the spawned
+  thread's prompt, and pluginRpc input — deeply) substitute the `@thread_id`
+  token with the running thread's ID at fire time, so an Outcome can pass
+  the current thread ID into a side effect (e.g. `bb thread show
+  @thread_id` in a bash call). With no thread in the run the token is left
+  as-is, and the run record's bash result notes the substitution (or the
+  pass-through) either way.
+
 ## 0.4.1
 
 - The composer "+" menu carries **one** entry now — **"Attach Outcome"** —

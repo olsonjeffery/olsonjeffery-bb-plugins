@@ -30,7 +30,10 @@ downstream plugins through the `pluginRpc` seam.
 4. **Answer Constraints** — a confidence threshold plus slots per question kind;
    each slot carries 0..20 side effects.
 5. **Side Effects** — bash/tool call (with timeout + retries, bb-CLI availability
-   probe, stdout captured) · steer/nudge the thread · spawn a new thread
+   probe, stdout captured) · steer/nudge the thread · every side effect's
+   string inputs substitute the **`@thread_id` token** with the running
+   thread's ID at fire time (with no thread the token is left as-is; the run
+   record notes the substitution) · spawn a new thread
    (optionally as a Persona) · crash/fail the thread with a custom message ·
    move the thread to a sidenav section · **raise a notice to the user** (the
    thread stops, gets a "needs attention" unread flag + sidebar badge, a
