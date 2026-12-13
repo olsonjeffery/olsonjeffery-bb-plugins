@@ -186,6 +186,18 @@ export function buildOutcomesCli(deps: OutcomesCliDeps) {
         },
       }),
 
+      delete: cliCommand({
+        summary: "Delete an Outcome from the library",
+        positionals: [{ name: "id", description: "The Outcome's id", required: true }],
+        async run(input) {
+          const deleted = await deps.deleteOutcome(input.positionals.id);
+          if (!deleted) {
+            throw new PluginCliError(`No outcome "${input.positionals.id}".`, { code: "not_found" });
+          }
+          return { exitCode: 0, stdout: `Deleted outcome ${input.positionals.id}.` };
+        },
+      }),
+
       attach: cliCommand({
         summary: "Attach an Outcome to a thread: its triggers watch the thread",
         positionals: [{ name: "outcomeId", description: "The Outcome's id", required: true }],

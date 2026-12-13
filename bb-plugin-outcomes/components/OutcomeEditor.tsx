@@ -29,14 +29,16 @@ interface OutcomeEditorProps {
   entries: DmqlEntrySummary[];
   rpc: OutcomesRpc;
   onSaved: (id: string) => void;
-  onBack: () => void;
+  /** Called after a successful delete (the Outcome is gone server-side). */
+  onDeleted: () => void;
 }
 
-export function OutcomeEditor({ stored, entries, rpc, onSaved, onBack }: OutcomeEditorProps) {
+export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: OutcomeEditorProps) {
   const [draft, setDraft] = useState<EditorOutcome>(
     stored ?? { id: randomId("oc"), name: "", description: "", icon: "Target", enabled: false, dmqlEntry: "", preActions: [], triggers: [], constraints: blankConstraints("noul") },
   );
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedEntry = entries.find((entry) => entry.uniqueName === draft.dmqlEntry) ?? null;
 
@@ -61,6 +63,22 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onBack }: Outcome
     }
   }
 
+  async function remove() {
+    if (stored === null) return;
+    if (!window.confirm(`Delete "${draft.name === "" ? "this Outcome" : draft.name}"? This cannot be undone.`)) {
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    try {
+      await rpc.call("deleteOutcome", { id: stored.id });
+      onDeleted();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
@@ -73,9 +91,17 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onBack }: Outcome
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            Back
-          </Button>
+          {stored !== null && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              disabled={deleting}
+              onClick={() => void remove()}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          )}
           <Button size="sm" disabled={saving} onClick={() => void save()}>
             {saving ? "Saving…" : "Save Outcome"}
           </Button>

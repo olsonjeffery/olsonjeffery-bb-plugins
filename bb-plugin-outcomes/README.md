@@ -48,7 +48,8 @@ downstream plugins through the `pluginRpc` seam.
 
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor, and the
   runs ledger — every run records its inputs, the answer, the routing, the
-  winning slot, and each side effect's result.
+  winning slot, and each side effect's result. The editor can **Delete** the
+  Outcome it is editing (with confirmation).
 - **"Attach Outcome to this Thread"** — shown in one place only: the
   **⋯ actions menu** at the top of the thread chat (and the same entry in
   the thread row menus). Its choice list is every enabled Outcome; picking
@@ -62,7 +63,7 @@ downstream plugins through the `pluginRpc` seam.
   yet, so the modal falls through to a standalone run. The dashboard
   rail's ▶ Run stays a standalone one-shot.
 - **`bb outcomes`** CLI: `list`, `show`, `run [--thread] [--fill]`, `runs`,
-  `status`.
+  `delete`, `status`.
 
 ## Settings
 

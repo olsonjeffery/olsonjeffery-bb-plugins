@@ -66,7 +66,10 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
         entries={entries.data ?? []}
         rpc={rpc}
         onSaved={onSaved}
-        onBack={() => goTo("")}
+        onDeleted={() => {
+          list.reload();
+          goTo("");
+        }}
       />
     );
   } else {
@@ -112,13 +115,13 @@ function OutcomeEditorById({
   entries,
   rpc,
   onSaved,
-  onBack,
+  onDeleted,
 }: {
   id: string | null;
   entries: DmqlEntrySummary[];
   rpc: ReturnType<typeof useOutcomesRpc>;
   onSaved: (id: string) => void;
-  onBack: () => void;
+  onDeleted: () => void;
 }) {
   const full = useOutcomesQuery(
     async () => (id === null ? null : (await rpc.call("getOutcome", { id })).outcome),
@@ -130,10 +133,7 @@ function OutcomeEditorById({
   if (id !== null && full.data === null) {
     return (
       <div className="grid h-full place-items-center p-6 text-center text-sm text-muted-foreground">
-        No Outcome at this route.{" "}
-        <button type="button" className="underline" onClick={onBack}>
-          Back to the library.
-        </button>
+        <p>No Outcome at this route.</p>
       </div>
     );
   }
@@ -143,7 +143,7 @@ function OutcomeEditorById({
       entries={entries}
       rpc={rpc}
       onSaved={onSaved}
-      onBack={onBack}
+      onDeleted={onDeleted}
     />
   );
 }

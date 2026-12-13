@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.3
+
+- **Delete an Outcome**: the editor's header carries a **Delete** button
+  (existing Outcomes only) with a confirmation prompt — the library was
+  otherwise append-only from the UI, even though the `deleteOutcome` RPC
+  existed. `bb outcomes delete <id>` exposes the same removal from the CLI.
+- The editor's **Back** button was removed (the library rail is always
+  visible; the button was dead weight).
+
 ## 0.4.2
 
 - **`@thread_id` token in side-effect inputs**: every side effect's string
