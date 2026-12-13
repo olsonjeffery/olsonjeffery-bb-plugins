@@ -346,4 +346,60 @@ describe("the LRQ server", () => {
     const status = await rpc(host, "queueStatus", { threadId: "th_new" });
     expect(status.position).toBe("top-pool");
   });
+
+  // — The lrq-changed channel covers every state change readers hold —
+  //
+  // Spools' Group By LRQ (and the composer badge) repaint on the channel;
+  // a write path that forgot to announce would leave those readers stale
+  // until the next navigation. These pin the announce to the paths that
+  // change state WITHOUT going through the queue-state refresh.
+
+  it("saves and deletes announce on the lrq-changed channel", async () => {
+    const lrq = await saveLrq(host);
+    expect(
+      host.harness.inspection.realtimeSignals.some(
+        (signal) => signal.channel === "lrq-changed",
+      ),
+    ).toBe(true);
+
+    host.harness.inspection.realtimeSignals.length = 0;
+    const deleted = await rpc(host, "deleteLrq", { id: lrq.id });
+    expect(deleted.deleted).toBe(true);
+    expect(
+      host.harness.inspection.realtimeSignals.some(
+        (signal) => signal.channel === "lrq-changed",
+      ),
+    ).toBe(true);
+  });
+
+  it("the sweep announces even when nothing moved", async () => {
+    await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: (await rpc(host, "listLrqs", null)).lrqs[0]!.lrq.id, threadId: "th_a" });
+    host.harness.inspection.realtimeSignals.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    // A no-op sweep still announces: readers reconcile against the
+    // authoritative queue state on every pass, not just on visible changes.
+    expect(
+      host.harness.inspection.realtimeSignals.some(
+        (signal) => signal.channel === "lrq-changed",
+      ),
+    ).toBe(true);
+  });
+
+  it("a thread going idle announces (the scheduler may start the next)", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    host.harness.inspection.realtimeSignals.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_b" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(
+      host.harness.inspection.realtimeSignals.some(
+        (signal) => signal.channel === "lrq-changed",
+      ),
+    ).toBe(true);
+  });
 });

@@ -4,6 +4,7 @@
 // Non-LRQ bucket last, and the top pool's rows carry the active tint.
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { createElement, Fragment } from "react";
+import type { PluginSidebarThread, PluginSidebarThreadsState } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadPluginApp,
@@ -75,10 +76,18 @@ function sdkFakes(lrqAvailable: boolean) {
       defaultExecutionOptions: async () => null,
       experimental_listPluginMetadata: async (args: {
         pluginId: string;
+        threadIds?: readonly string[];
       }) => ({
         threads:
           args.pluginId === "lrq"
-            ? lrqMetadataThreads
+            ? lrqMetadataThreads.filter((row) => {
+                if (!args.threadIds) return true;
+                // The hook's ids carry the thread's state signature
+                // (`id:updatedAt:indicator:unread`); the id is the prefix.
+                return args.threadIds.some(
+                  (signature) => signature.split(":")[0] === row.threadId,
+                );
+              })
             : [],
       }),
       updatePluginMetadata: async () => ({ ok: true }),
@@ -163,8 +172,18 @@ const listLrqsPayload = {
 
 function render(
   lrqAvailable: boolean,
-  options: { grouping?: string } = {},
+  options: {
+    grouping?: string;
+    threads?: (Partial<Parameters<typeof makeThread>[0]> & { id: string })[];
+  } = {},
 ): RenderedSlot {
+  const sidebarThreads = options.threads
+    ? options.threads.map((thread) => makeThread(thread))
+    : [
+        makeThread({ id: "thr_top", title: "Top of queue" }),
+        makeThread({ id: "thr_queued", title: "Next in queue" }),
+        makeThread({ id: "thr_free", title: "Free runner" }),
+      ];
   return renderSlot(
     threadList,
     {
@@ -179,11 +198,7 @@ function render(
       settings: {},
       sidebarThreads: {
         status: "ready",
-        threads: [
-          makeThread({ id: "thr_top", title: "Top of queue" }),
-          makeThread({ id: "thr_queued", title: "Next in queue" }),
-          makeThread({ id: "thr_free", title: "Free runner" }),
-        ],
+        threads: sidebarThreads,
         projects: [makeProject({ id: "proj_a" })],
         sections: [makeSection({ id: "sec-a", name: "Lab" })],
         experimental_archived: null,
@@ -201,6 +216,19 @@ afterEach(() => {
 describe("Group By LRQ", () => {
   beforeEach(() => {
     localStorage.clear();
+    // The live-reload tests mutate the shared metadata fixture; every test
+    // starts from the same two parked threads.
+    lrqMetadataThreads.length = 0;
+    lrqMetadataThreads.push(
+      {
+        threadId: "thr_top",
+        metadata: { lrq: { lrqId: LRQ_ID, position: 0, queuedAt: 0 } },
+      },
+      {
+        threadId: "thr_queued",
+        metadata: { lrq: { lrqId: LRQ_ID, position: 1, queuedAt: 1 } },
+      },
+    );
   });
 
 
@@ -318,6 +346,142 @@ describe("Group By LRQ", () => {
       ).not.toBeNull(),
     );
   });
+
+  // — The live reload: the view follows queue state without a navigation ——
+  //
+  // Every path an out-of-band change takes to the buckets goes through the
+  // bulk metadata read: a park made from the CLI/agent tools writes metadata
+  // without touching the thread list (an id-only cache key would never
+  // notice — the state-signature re-read carries it), and the 15s poll
+  // settles anything whose channel publish was missed.
+
+  const listProps = {
+    activeThreadId: null,
+    activeProjectId: "proj_a",
+    isCompactViewport: false,
+    onNavigate: () => {},
+    searchQuery: "",
+  };
+
+  /** Mount in Group By LRQ and wait for the queue read to land. */
+  async function mountLrqView(threads: PluginSidebarThread[]) {
+    const state: PluginSidebarThreadsState = {
+      status: "ready",
+      threads,
+      projects: [makeProject({ id: "proj_a" })],
+      sections: [makeSection({ id: "sec-a", name: "Lab" })],
+      experimental_archived: null,
+    };
+    const snapshot = vi
+      .spyOn(pluginSdk, "experimental_useSidebarThreads")
+      .mockReturnValue(state);
+    const slot = renderSlot(threadList, listProps, {
+      sdk: sdkFakes(true) as never,
+      settings: {},
+      sidebarThreads: state,
+    });
+    const button = await screen.findByRole("button", { name: "Group by LRQ" });
+    fireEvent.click(button);
+    await waitFor(() => expect(slot.container.querySelector(".spooler-lrq-dot")).not.toBeNull());
+    return { slot, snapshot, state };
+  }
+
+  /** Swap the host's thread list under the mounted slot. */
+  function withThreads(
+    snapshot: ReturnType<typeof vi.spyOn>,
+    slot: RenderedSlot,
+    state: PluginSidebarThreadsState,
+    threads: PluginSidebarThread[],
+  ) {
+    const next = { ...state, threads };
+    snapshot.mockReturnValue(next);
+    slot.rerender(createElement(threadList.component, listProps));
+  }
+
+  async function bucketRowsOf(slot: RenderedSlot, label: string, timeout = 4_000) {
+    const node = await waitFor(() => {
+      const found = Array.from(slot.container.querySelectorAll(".spooler-group")).find(
+        (group) => group.getAttribute("aria-label") === label,
+      );
+      expect(found).toBeDefined();
+      return found!;
+    }, { timeout });
+    return Array.from(
+      node.querySelectorAll("[data-sidebar-thread-id]"),
+    ).map((row) => row.getAttribute("data-sidebar-thread-id"));
+  }
+
+  it("re-reads parked positions when the thread list changes with no channel signal", async () => {
+    pinSdk(true);
+    const base = [
+      makeThread({ id: "thr_top", title: "Top of queue" }),
+      makeThread({ id: "thr_queued", title: "Next in queue" }),
+      makeThread({ id: "thr_free", title: "Free runner" }),
+    ];
+    const { slot, snapshot, state } = await mountLrqView(base);
+    expect(await bucketRowsOf(slot, "Non-LRQ Threads")).toEqual(["thr_free"]);
+
+    // A thread the agent created lands unparked — and it parks itself through
+    // the CLI seconds later. The sidebar sees the new thread WITHOUT any
+    // lrq-changed signal (the CLI's park raced the host's list update), so
+    // only the state-signature re-read can move it into the queue's bucket.
+    lrqMetadataThreads.push({
+      threadId: "thr_late",
+      metadata: { lrq: { lrqId: LRQ_ID, position: 2, queuedAt: 2 } },
+    });
+    withThreads(snapshot, slot, state, [
+      ...base,
+      makeThread({ id: "thr_late", title: "Late arrival", updatedAt: Date.now() + 5_000 }),
+    ]);
+    expect(await bucketRowsOf(slot, "Local Ollama")).toEqual([
+      "thr_top",
+      "thr_queued",
+      "thr_late",
+    ]);
+    expect(await bucketRowsOf(slot, "Non-LRQ Threads")).toEqual(["thr_free"]);
+  });
+
+  it(
+    "settles a missed park on the live poll",
+    async () => {
+      pinSdk(true);
+      const base = [
+        makeThread({ id: "thr_top", title: "Top of queue" }),
+        makeThread({ id: "thr_queued", title: "Next in queue" }),
+        makeThread({ id: "thr_free", title: "Free runner" }),
+      ];
+      const { slot } = await mountLrqView(base);
+      expect(await bucketRowsOf(slot, "Non-LRQ Threads")).toEqual(["thr_free"]);
+
+      // The park lands server-side with NO signal and NO list change: the
+      // thread keeps its identity, the channel never fired, the host's list
+      // is untouched. Only the live poll's periodic re-read can move it —
+      // the real 15s interval fires below (the assertion's generous timeout
+      // carries the wait; a mocked clock cannot drive the slot's commit).
+      lrqMetadataThreads.push({
+        threadId: "thr_free",
+        metadata: { lrq: { lrqId: LRQ_ID, position: 2, queuedAt: 2 } },
+      });
+      // waitFor would poll on ITS OWN fake clock; poll the DOM directly
+      // until the bucket holds the freshly parked thread.
+      const deadline = Date.now() + 25_000;
+      let rows: (string | null)[] = [];
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const node = Array.from(slot.container.querySelectorAll(".spooler-group")).find(
+          (group) => group.getAttribute("aria-label") === "Local Ollama",
+        );
+        rows = node
+          ? Array.from(
+              node.querySelectorAll("[data-sidebar-thread-id]"),
+            ).map((row) => row.getAttribute("data-sidebar-thread-id"))
+          : [];
+        if (rows.includes("thr_free")) break;
+      }
+      expect(rows).toEqual(["thr_top", "thr_queued", "thr_free"]);
+    },
+    40_000,
+  );
 });
 
 describe("useLrq pure helpers", () => {

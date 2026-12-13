@@ -119,6 +119,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (entry.lrqId === id) await writeEntry(entry.threadId, null);
     }
     bb.log.info(`deleted lrq ${id}; its threads were unparked`);
+    announce();
     return true;
   };
 
@@ -499,6 +500,10 @@ export default async function plugin(bb: BbPluginApi) {
     const next = nextToStart(lrq, ordered);
     if (next.threadId === null) return;
     bb.log.info(`starting queued thread ${next.threadId} (top of lrq "${lrq.name}")`);
+    // The roster moved: the thread leaves the parked state as it starts, so
+    // every reader (the Group By LRQ sidebar, the composer badge) must
+    // re-read before it looks "running" but still queued. Announce on the
+    // attempt — a failed nudge still changed the thread's model above.
     // The queue delivers what the thread already holds: steer a resume notice
     // into whatever it is doing, or queue a kick when it is idle. The nudge
     // carries the LRQ's own resource, so the turn it starts runs on the
@@ -872,6 +877,9 @@ export default async function plugin(bb: BbPluginApi) {
         throw new LrqError("The LRQ must be a JSON object.");
       }
       const saved = await saveLrq(raw as unknown as LrqInput);
+      // The roster itself changed (name, color, top-pool size, resource):
+      // readers holding a stale roster repaint on the channel.
+      announce();
       return { lrq: saved };
     },
 

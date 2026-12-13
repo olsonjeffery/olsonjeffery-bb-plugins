@@ -4,6 +4,24 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.3 — 2026-12-13
+
+### Fixed
+- **Group By LRQ no live reload — fixed.** The parked-positions read keyed on
+  the thread list's ID SET only, so a park or unpark written without touching
+  the list (the LRQ CLI, an agent's tool call, a sweep resequence, a pending
+  park landing on a freshly created thread) never re-read: threads stayed in
+  the wrong bucket until the user navigated away and back. The read now keys
+  on the FULL thread state signature (id + updatedAt + indicator + unread),
+  so any host list change re-validates the metadata — and a deep-equality
+  guard keeps the bucket derivation from churning while nothing parked.
+- **A missed `lrq-changed` publish no longer strands the view.** While Group
+  By LRQ is showing, both reads (parked positions and roster) re-run on a
+  15-second floor, settling anything whose channel signal was missed (an
+  offline moment, a writer that skipped the announce) within one poll instead
+  of waiting for a navigation. The poll stops with the view: another grouping
+  pays nothing.
+
 ## 0.17.2 — 2026-12-13
 
 ### Fixed

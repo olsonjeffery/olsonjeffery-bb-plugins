@@ -9,11 +9,18 @@
 //    read through the CORE bulk thread-metadata API
 //    (`threads.experimental_listPluginMetadata`) — the same read the spool
 //    membership uses, proven in this sidebar. No plugin RPC on the hot path.
+//    The read is keyed to the FULL thread state signature, not just the id
+//    set: parks that write metadata without changing the thread list (an
+//    agent parking through the CLI, a sweep resequence) move threads between
+//    buckets live, and an id-only key would never notice.
 // 2. The ROSTER (names, colors, top-pool sizes, resources) is one
 //    `plugins.callRpc` read of the LRQ's `listLrqs` — the Thread Tags
 //    integration's route, the cross-plugin read that has been reliable from
 //    the app in production. Its failure degrades to fallback buckets ("LRQ",
-//    no color, top pool 1) instead of emptying them.
+//    no color, top pool 1) instead of emptying them — and it re-reads on the
+//    roster signature too, so a rename or delete that lands without an
+//    announce (a store write from another surface, a missed publish) still
+//    repaints.
 //
 // Availability is the installed-plugin row itself (present, enabled, not in a
 // hard-failure status — the same rule Spools' Thread Tags integration uses).
@@ -44,6 +51,11 @@ const UNAVAILABLE_PLUGIN_STATUSES = new Set([
 
 /** The id of the sidebar's fixed Non-LRQ bucket. */
 export const LRQ_NON_GROUP_ID = "lrq:__non__";
+
+/** The metadata poll's floor while the LRQ view is live. Cheap read (a
+ *  chunked bulk metadata fetch), but a poll is a poll: it never fires faster
+ *  than this no matter how hot the thread list is. */
+const LIVE_POLL_MS = 15_000;
 
 /* — The LRQ plugin's shapes, minimally re-declared (a drift reads as
      unavailable or a fallback bucket, never a crash) ——————————————————————— */
@@ -174,6 +186,49 @@ function bucketOf(definition: z.infer<typeof lrqDefinitionSchema>): LrqBucket {
 const EMPTY_INFO: LrqRowInfo | null = null;
 const FETCH_CHUNK = 200;
 
+/** Structural equality over the metadata map the bucket derivation reads.
+ *  Values are JSON (plain objects, arrays, scalars), so a deep compare of
+ *  every parked row is cheap and exact. */
+function entriesEqual(
+  a: ReadonlyMap<string, Record<string, unknown>>,
+  b: ReadonlyMap<string, Record<string, unknown>>,
+): boolean {
+  const equals = (left: unknown, right: unknown): boolean => {
+    if (left === right) return true;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      return (
+        left.length === right.length &&
+        left.every((item, index) => equals(item, right[index]))
+      );
+    }
+    if (
+      typeof left === "object" &&
+      left !== null &&
+      typeof right === "object" &&
+      right !== null
+    ) {
+      const leftKeys = Object.keys(left as object);
+      const rightKeys = Object.keys(right as object);
+      return (
+        leftKeys.length === rightKeys.length &&
+        leftKeys.every(
+          (key) =>
+            key in (right as object) &&
+            equals(
+              (left as Record<string, unknown>)[key],
+              (right as Record<string, unknown>)[key],
+            ),
+        )
+      );
+    }
+    return false;
+  };
+  for (const [key, value] of a) {
+    if (!b.has(key) || !equals(value, b.get(key))) return false;
+  }
+  return true;
+}
+
 /** The installed-plugin availability read. Returns null when the plugin is
  *  absent/disabled/unhealthy; refreshed on bb's plugins-changed channel and
  *  on reconnect. */
@@ -250,6 +305,21 @@ export function useLrqQueueState(
     [],
   );
 
+  // The roster's own signature: a rename, color change or top-pool edit
+  // repaints on the channel — and when no announce lands (a store write from
+  // another surface, a missed publish) the metadata read's periodic repaint
+  // still picks the new roster up through this key.
+  const rosterSignature = useMemo(
+    () =>
+      [...roster.entries()]
+        .map(([id, bucket]) =>
+          [id, bucket.name, bucket.color ?? "", bucket.resource ?? "", bucket.topPoolSize].join(":"),
+        )
+        .sort()
+        .join("\u0000"),
+    [roster],
+  );
+
   useEffect(() => {
     if (!active || !sdk?.plugins?.callRpc) return;
     let cancelled = false;
@@ -264,7 +334,18 @@ export function useLrqQueueState(
           }),
         );
         if (!cancelled) {
-          setRoster(new Map(parsed.lrqs.map((row) => [row.lrq.id, bucketOf(row.lrq)])));
+          setRoster((previous) => {
+            const next = new Map(parsed.lrqs.map((row) => [row.lrq.id, bucketOf(row.lrq)]));
+            // Identity stability: an unchanged roster keeps its Map, so the
+            // signature (and every memo keyed on it) does not churn.
+            if (
+              previous.size === next.size &&
+              entriesEqual(previous as never, next as never)
+            ) {
+              return previous;
+            }
+            return next;
+          });
         }
       } catch {
         // The roster read failed: fallback buckets keep the grouping alive.
@@ -283,16 +364,29 @@ export function useLrqQueueState(
   const [version, setVersion] = useState(0);
   const refreshRows = useCallback(() => setVersion((n) => n + 1), []);
 
-  // Only the id set matters for reads — thread objects update constantly,
-  // parked membership does not.
-  const idSignature = useMemo(
-    () => threads.map((thread) => thread.id).sort().join("\u0000"),
+  // The full signature matters, not just the id set: a park (or unpark) made
+  // outside the sidebar — the LRQ CLI, an agent's tool call, a sweep
+  // resequence — writes metadata WITHOUT touching the thread list, so an
+  // id-only key never re-reads and the bucket keeps the stale position until
+  // the user navigates away. Timestamps and indicators move on every turn, so
+  // a busy fleet re-reads at the poll's floor instead of per render; the
+  // metadata write itself rides the lrq-changed channel when the LRQ plugin
+  // publishes it.
+  const stateSignature = useMemo(
+    () =>
+      threads
+        .map(
+          (thread) =>
+            `${thread.id}:${thread.updatedAt ?? 0}:${thread.indicator ?? ""}:${thread.isUnread ? 1 : 0}`,
+        )
+        .sort()
+        .join("\u0000"),
     [threads],
   );
 
   useEffect(() => {
     if (!active || !sdk?.threads?.experimental_listPluginMetadata) return;
-    const ids = idSignature.split("\u0000").filter(Boolean);
+    const ids = stateSignature.split("\u0000").filter(Boolean);
     if (ids.length === 0) {
       setRows(new Map());
       return;
@@ -312,7 +406,16 @@ export function useLrqQueueState(
           }
         }
         if (controller.signal.aborted) return;
-        setRows(chunks);
+        // Only paint when the membership actually moved: the signature keys
+        // hot thread state, and a fresh Map identity per read would
+        // re-derive the buckets (and the grouping memo) on every busy list
+        // update even when nothing parked or unparked.
+        setRows((previous) => {
+          if (previous.size === chunks.size && entriesEqual(previous, chunks)) {
+            return previous;
+          }
+          return chunks;
+        });
       } catch (error) {
         if (controller.signal.aborted) return;
         // A failed fetch keeps the previous rows: the buckets stay instead of
@@ -322,7 +425,21 @@ export function useLrqQueueState(
       }
     })();
     return () => controller.abort();
-  }, [active, sdk, idSignature, version]);
+  }, [active, sdk, stateSignature, version, rosterSignature]);
+
+  // The live floor: while the LRQ view shows, BOTH reads re-run on a timer
+  // even when nothing above changed. A park whose channel publish was missed
+  // (an offline moment, a writer that skipped the announce) then settles
+  // within one poll instead of waiting for a navigation — and a roster edit
+  // that landed without an announce repaints through the same tick.
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      refreshRoster();
+      refreshRows();
+    }, LIVE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [active, refreshRoster, refreshRows]);
 
   // Grouping back into the LRQ view revalidates the parked positions: the
   // reads sit disabled while another grouping shows, so a park that happened
