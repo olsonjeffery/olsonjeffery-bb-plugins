@@ -138,6 +138,18 @@ export interface LrqEntry {
   position: number;
   /** When the thread was placed into the queue. */
   queuedAt: number;
+  /**
+   * The thread's provider when it was pushed in — shift-out restores it.
+   * Kept on the entry so park/shift need no second metadata read.
+   */
+  providerId?: string | null;
+  /**
+   * The resource (provider + model) the thread was narrowed to when it
+   * entered the top pool. The start nudge's turn carries the thread's
+   * current model, and a parked thread outside the pool may still carry an
+   * old one — so the nudge must carry the LRQ's resource, read from here.
+   */
+  resource?: { providerId: string; model: string } | null;
 }
 
 export const LRQ_METADATA_KEY = "lrq";
@@ -187,21 +199,28 @@ export function queuePositionOf(input: QueueStatusInput): QueuePosition {
 }
 
 /**
- * The next thread to start, given the LRQ and its parked thread ids in FIFO
- * order. Returns the thread to start and the reason when nothing needs
- * starting. Pure: the scheduler reads running state and asks this.
+ * The next thread to start, given the LRQ and its parked threads in FIFO
+ * order with their live activity. Returns the thread to start and the reason
+ * when nothing needs starting. Pure: the scheduler reads running state and
+ * asks this.
+ *
+ * `activity` counts the threads each parked thread would have running right
+ * now — its own turn plus anything it has queued, the same way the dispatch
+ * hook delivers one row after another. A parked thread already running,
+ * already queued, or carrying queued messages never takes the start nudge:
+ * two threads running in one queue is an error, and queued rows make their
+ * thread run without a nudge.
  */
 export function nextToStart(
   lrq: Lrq,
-  orderedThreadIds: readonly string[],
-  isRunning: (threadId: string) => boolean,
+  ordered: readonly { threadId: string; running: boolean; queued: number }[],
 ): { threadId: string | null; reason: string } {
-  const top = orderedThreadIds.slice(0, lrq.topPoolSize);
+  const top = ordered.slice(0, lrq.topPoolSize);
   if (top.length === 0) return { threadId: null, reason: "the queue is empty" };
-  for (const threadId of top) {
-    if (!isRunning(threadId)) return { threadId, reason: "ready to start" };
+  for (const entry of top) {
+    if (!entry.running && entry.queued === 0) return { threadId: entry.threadId, reason: "ready to start" };
   }
-  return { threadId: null, reason: "every top-pool thread is already running" };
+  return { threadId: null, reason: "every top-pool thread is already working or queued" };
 }
 
 /** A color that contrasts on both light and dark backgrounds. */

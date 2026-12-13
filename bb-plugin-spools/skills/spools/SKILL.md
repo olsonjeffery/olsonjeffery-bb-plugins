@@ -193,11 +193,13 @@ collapsed and expanded, so the outer row never duplicates the panel:
   resource line in the collapsible header, rows in the queue's order (the top
   pool first, tinted with the running tone as the queue's working set) — and
   one **Non-LRQ Threads** bucket rides at the bottom, above the Settled shelf.
-  The queue state is one typed `listLrqs` rpc read (through the LRQ plugin's
-  own contract, the same cross-plugin read the PR badges use), refreshed on
-  the plugin's `lrq-changed` channel and reconciled on reconnect; the LRQ
-  plugin owns every queue mutation (its badge, CLI, tools) — Spools only
-  reads. Project groups are
+  The parked positions are one core bulk per-thread metadata read of the LRQ
+  plugin's own `lrq` key (the same `experimental_listPluginMetadata` route the
+  spool membership uses — no cross-plugin RPC on the hot path), and the LRQ
+  roster (names, colors, top pools) is one `listLrqs` `plugins.callRpc` read
+  (the Thread Tags route), both refreshed on the plugin's `lrq-changed`
+  channel and reconciled on reconnect; the LRQ plugin owns every queue
+  mutation (its badge, CLI, tools) — Spools only reads. Project groups are
   drag-reorderable by their header (order persisted in
   `spools:project-order:v1`; right-click a header to reset; each header
   carries a New-thread-in-project button). Section grouping keeps the flat

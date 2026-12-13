@@ -121,6 +121,17 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadIds: z.array(z.string()) }).strict(),
     output: z.object({ statuses: z.array(queueStatusSchema) }),
   },
+  /**
+   * Arm a pending park: the next thread created in this project (within a
+   * short window) parks onto the LRQ. The new-thread orchestrator's LRQ
+   * dropdown arms this when its composer submits — the thread only exists
+   * after the send, so the park happens server-side the moment it appears.
+   */
+  armPendingPark: {
+    input: z.object({ projectId: z.string(), lrqId: z.string() }).strict(),
+    output: z.object({ armed: z.boolean() }),
+  },
+
   /** The LRQ assignments for a batch of threads (the row badge lists them). */
   threadAssignments: {
     input: z.object({ threadIds: z.array(z.string()) }).strict(),

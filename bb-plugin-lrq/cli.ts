@@ -181,7 +181,12 @@ export function buildLrqCli(deps: LrqCliDeps) {
             throw new PluginCliError(`No LRQ "${input.positionals.lrqId}".`, { code: "not_found" });
           }
           const queue = await deps.queueOf(lrq.id);
-          const next = nextToStart(lrq, queue.map((entry) => entry.threadId), () => false);
+          // Nothing is running for the CLI's read: every parked thread counts
+          // as idle with no queued rows.
+          const next = nextToStart(
+            lrq,
+            queue.map((entry) => ({ threadId: entry.threadId, running: false, queued: 0 })),
+          );
           void next;
           return { exitCode: 0, stdout: `Next candidate: ${queue[0]?.threadId ?? "(the queue is empty)"}.` };
         },

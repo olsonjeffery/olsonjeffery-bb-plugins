@@ -198,6 +198,33 @@ export default async function plugin(bb: BbPluginApi) {
   }
   const parkedCache = new Map<string, ParkedCacheRow>();
 
+  // The threads the LRQ knows are live right now: a thread's own turn plus
+  // anything it has queued. The scheduler reads it for `nextToStart`; the
+  // dispatch hook reads it to gate the rows a non-top-pool thread accumulates
+  // (multiple threads running in one queue is an error).
+  const runningIds = new Set<string>();
+  const queuedCounts = new Map<string, number>();
+
+  /**
+   * Re-derive one thread's live counts from core's queue listing — the
+   * authoritative answer to "is this parked thread already starting work?".
+   */
+  async function refreshQueuedCounts(threadId: string): Promise<void> {
+    try {
+      const listed = await bb.sdk.threads.queuedMessages.list({ threadId });
+      if (listed.length === 0) queuedCounts.delete(threadId);
+      else queuedCounts.set(threadId, listed.length);
+    } catch {
+      // A vanished thread: the sweep prunes its entry.
+    }
+  }
+
+  /** Refresh every parked thread's live counts (the sweep and the transitions). */
+  async function refreshAllQueuedCounts(): Promise<void> {
+    const parked = await listEntries();
+    await Promise.all(parked.map(async (entry) => refreshQueuedCounts(entry.threadId)));
+  }
+
   /** Refresh one parked thread's hook cache row (cheap; one metadata read). */
   async function refreshParkedCache(threadId: string): Promise<void> {
     const row = await parkedRow(threadId);
@@ -243,7 +270,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function parkThread(lrqId: string, threadId: string, top = false): Promise<LrqEntry> {
     const lrq = await readLrq(lrqId);
     if (lrq === null) throw new LrqError(`No LRQ ${lrqId}.`, { code: "not_found" });
-    await bb.sdk.threads.get({ threadId }); // throws when unknown
+    const thread = await bb.sdk.threads.get({ threadId }); // throws when unknown
     // 1. All in-progress model/agent activity halts on entry.
     await haltThread(threadId);
     // 2. The thread narrows to the LRQ's resource from here on. (bb's thread
@@ -268,18 +295,30 @@ export default async function plugin(bb: BbPluginApi) {
     const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
       [key: string]: JsonValue;
     };
-    const previousProvider = metadata["lrqProviderId"];
-    const entry: LrqEntry = { lrqId, position, queuedAt: Date.now() };
+    const entry: LrqEntry = {
+      lrqId,
+      position,
+      queuedAt: Date.now(),
+      // Remember the provider the thread carried in, so shift-out can name
+      // it; and the resource it was narrowed to, so the start nudge always
+      // sends the thread's own turn on the LRQ's model.
+      providerId:
+        typeof metadata["lrqProviderId"] === "string"
+          ? (metadata["lrqProviderId"] as string)
+          : lrq.resource.providerId,
+      resource: { providerId: lrq.resource.providerId, model: lrq.resource.model },
+    };
     await writeEntry(threadId, {
       ...metadata,
       [LRQ_METADATA_KEY]: {
         ...entry,
-        // Remember the provider the thread carried in, so shift-out can name it.
-        lrqProviderId: typeof previousProvider === "string" ? previousProvider : lrq.resource.providerId,
+        // Keep the legacy key shift-out's provider restore reads.
+        lrqProviderId: entry.providerId ?? lrq.resource.providerId,
       },
     });
     bb.log.info(`parked ${threadId} into lrq "${lrq.name}" at position ${position}${top ? " (top)" : ""}`);
     await refreshParkedCache(threadId).catch(() => undefined);
+    await refreshQueuedCounts(threadId).catch(() => undefined);
     void scheduleStart(lrq).catch((cause) =>
       bb.log.debug(`start after park failed: ${String(cause)}`),
     );
@@ -300,6 +339,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
     bb.log.info(`unparked ${threadId}`);
     parkedCache.delete(threadId);
+    queuedCounts.delete(threadId);
     await refreshQueueState();
     return true;
   }
@@ -437,31 +477,36 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- The scheduler: start the top of each queue ---------------------------
 
-  const runningIds = new Set<string>();
-
   async function scheduleStart(lrq: Lrq): Promise<void> {
     const queue = await lrqQueue(lrq.id);
-    const running = new Set<string>();
+    const ordered: Array<{ threadId: string; running: boolean; queued: number }> = [];
     for (const entry of queue) {
-      if (runningIds.has(entry.threadId)) {
-        running.add(entry.threadId);
-        continue;
-      }
+      let running = runningIds.has(entry.threadId);
       try {
         const thread = await bb.sdk.threads.get({ threadId: entry.threadId });
         if (thread.status === "active" || thread.status === "starting" || thread.status === "pending") {
-          running.add(entry.threadId);
+          running = true;
         }
       } catch {
-        // A vanished thread is skipped; the sweep drops its entry.
+        // A vanished thread counts as neither: the sweep drops its entry.
       }
+      ordered.push({
+        threadId: entry.threadId,
+        running,
+        queued: queuedCounts.get(entry.threadId) ?? 0,
+      });
     }
-    const next = nextToStart(lrq, queue.map((entry) => entry.threadId), (id) => running.has(id));
+    const next = nextToStart(lrq, ordered);
     if (next.threadId === null) return;
     bb.log.info(`starting queued thread ${next.threadId} (top of lrq "${lrq.name}")`);
     // The queue delivers what the thread already holds: steer a resume notice
-    // into whatever it is doing, or queue a kick when it is idle. Its own
-    // queued user messages dispatch once the admission hook lets them through.
+    // into whatever it is doing, or queue a kick when it is idle. The nudge
+    // carries the LRQ's own resource, so the turn it starts runs on the
+    // queue's provider+model even if the thread's model drifted while it was
+    // below the pool. Its own queued user messages dispatch once the
+    // admission hook lets them through.
+    const parked = queue.find((entry) => entry.threadId === next.threadId);
+    const resource = parked?.resource ?? lrq.resource;
     try {
       await bb.sdk.threads.send({
         threadId: next.threadId,
@@ -473,6 +518,7 @@ export default async function plugin(bb: BbPluginApi) {
           },
         ],
         mode: "steer-if-active",
+        model: resource.model,
         originPluginId: bb.pluginId,
       });
     } catch (cause) {
@@ -557,14 +603,28 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Event wiring ----------------------------------------------------------
 
+  // Settled announces a thread's turn is over (idle, failed, archived,
+  // deleted): it is no longer "running" for the scheduler's view.
+  bb.events.on("experimental_thread.settled", ({ thread }) => {
+    runningIds.delete(thread.id);
+    if (thread.archivedAt !== null || thread.deletedAt !== null) queuedCounts.delete(thread.id);
+  });
+
+  bb.events.on("thread.created", ({ thread }) => {
+    if (pendingParks.size === 0) return;
+    void consumePendingParks(thread).catch(() => undefined);
+  });
+
   bb.events.on("thread.active", ({ thread }) => {
     runningIds.add(thread.id);
+    void refreshQueuedCounts(thread.id).catch(() => undefined);
   });
   bb.events.on("thread.idle", ({ thread }) => {
     runningIds.delete(thread.id);
     // Idle: a lower queue position may have room now.
     void refreshQueueState().catch(() => undefined);
     void (async () => {
+      await refreshQueuedCounts(thread.id).catch(() => undefined);
       const row = await parkedRow(thread.id).catch(() => null);
       if (row === null || typeof row["lrqId"] !== "string") return;
       const lrq = await readLrq(row["lrqId"]).catch(() => null);
@@ -574,12 +634,88 @@ export default async function plugin(bb: BbPluginApi) {
   });
   bb.events.on("thread.failed", ({ thread }) => {
     runningIds.delete(thread.id);
+    void refreshQueuedCounts(thread.id).catch(() => undefined);
   });
   bb.events.on("thread.archived", ({ thread }) => {
     runningIds.delete(thread.id);
+    queuedCounts.delete(thread.id);
   });
   bb.events.on("thread.deleted", ({ thread }) => {
     runningIds.delete(thread.id);
+    queuedCounts.delete(thread.id);
+  });
+
+  // Message transitions feed the scheduler's "already working or queued" view:
+  // a row landing on a parked thread arms its hold, a row leaving (dispatched
+  // or cancelled) frees the top-pool thread for the next start.
+  bb.events.on("message.queued", ({ entry }) => {
+    void (async () => {
+      await refreshQueuedCounts(entry.threadId).catch(() => undefined);
+      const row = await parkedRow(entry.threadId).catch(() => null);
+      if (row === null || typeof row["lrqId"] !== "string") return;
+      const lrq = await readLrq(row["lrqId"]).catch(() => null);
+      if (lrq === null) return;
+      await scheduleStart(lrq).catch(() => undefined);
+    })().catch(() => undefined);
+  });
+  bb.events.on("message.cancelled", ({ entry }) => {
+    void (async () => {
+      await refreshQueuedCounts(entry.threadId).catch(() => undefined);
+      const row = await parkedRow(entry.threadId).catch(() => null);
+      if (row === null || typeof row["lrqId"] !== "string") return;
+      const lrq = await readLrq(row["lrqId"]).catch(() => null);
+      if (lrq === null) return;
+      await scheduleStart(lrq).catch(() => undefined);
+    })().catch(() => undefined);
+  });
+  bb.events.on("message.dispatched", ({ entry }) => {
+    void refreshQueuedCounts(entry.threadId).catch(() => undefined);
+  });
+
+  // ---- The pending park: the new-thread orchestrator's deferred assignment --
+  //
+  // A new-thread composer has no thread yet, so its LRQ dropdown can only
+  // choose. When that composer submits, the frontend arms a pending park;
+  // the first thread created in the project afterwards parks onto the chosen
+  // LRQ. One slot per project, consumed once, expired by the sweep.
+  interface PendingPark {
+    lrqId: string;
+    armedAt: number;
+  }
+  const PENDING_PARK_TTL_MS = 60_000;
+  // A thread's createdAt lands just before the client's arm call returns.
+  const PENDING_PARK_SKEW_MS = 5_000;
+  const pendingParks = new Map<string, PendingPark>();
+
+  /** The first new thread in an armed project consumes its slot and parks. */
+  async function consumePendingParks(thread: {
+    id: string;
+    projectId: string;
+    createdAt?: unknown;
+  }): Promise<void> {
+    const armed = pendingParks.get(thread.projectId);
+    if (armed === undefined) return;
+    // A thread stamped with a real createdAt older than the arm (plus skew)
+    // predates the choice. A zero, missing, or unparseable stamp still parks:
+    // core creates the thread after the arm, and an unused slot expires.
+    const created = typeof thread.createdAt === "number" ? thread.createdAt : Number.NaN;
+    if (Number.isFinite(created) && created > 0 && created < armed.armedAt - PENDING_PARK_SKEW_MS) {
+      return;
+    }
+    pendingParks.delete(thread.projectId);
+    try {
+      await parkThread(armed.lrqId, thread.id);
+      bb.log.info(`pending park consumed: ${thread.id} parked onto lrq ${armed.lrqId}`);
+    } catch (cause) {
+      bb.log.debug(
+        `pending park failed for ${thread.id}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+  }
+
+  bb.events.on("experimental_thread.events", ({ thread }) => {
+    if (pendingParks.size === 0) return;
+    void consumePendingParks(thread).catch(() => undefined);
   });
 
   // The admission hook: a parked thread below the top pool (or resolved) holds
@@ -608,7 +744,23 @@ export default async function plugin(bb: BbPluginApi) {
         reason: `This thread's LRQ outcome marked it ${cached.resolution} — no further work dispatches while the resolution stands.`,
       };
     }
-    if (cached.inTopPool) return { action: "proceed" };
+    // A top-pool thread already running keeps running; a queued row must not
+    // start a second one — multiple threads running in one queue is an error.
+    // Held rows re-carry our wait marker, so they pass this gate untouched.
+    if (cached.inTopPool) {
+      // A thread with a turn in flight takes no more work: a queued row must
+      // not start a second one — multiple threads running in one queue is an
+      // error. The nudge the scheduler already sent for this thread is not a
+      // queued row of its own, so it dispatches and the row waits for the
+      // turn it started to go idle.
+      if (runningIds.has(ctx.thread.id)) {
+        return {
+          action: "wait",
+          reason: `This Linear Resource Queue's thread is already running — messages hold until it goes idle.`,
+        };
+      }
+      return { action: "proceed" };
+    }
     return {
       action: "wait",
       reason: `Parked in the Linear Resource Queue "${cached.lrqName}" — messages queue until the thread reaches the top pool.`,
@@ -618,6 +770,16 @@ export default async function plugin(bb: BbPluginApi) {
   // The sweep: every minute. Runs never overlap; a missed tick gets one
   // catch-up run, so a parked thread's start is never lost across a restart.
   bb.background.schedule("lrq-sweep", "*/1 * * * *", async () => {
+    const cutoff = Date.now() - PENDING_PARK_TTL_MS;
+    for (const [projectId, armed] of pendingParks) {
+      if (armed.armedAt < cutoff) {
+        pendingParks.delete(projectId);
+        bb.log.debug(`pending park for ${projectId} expired unused`);
+      }
+    }
+    // Re-derive the live counts from core: the authoritative answer to "is a
+    // parked thread already starting work?".
+    await refreshAllQueuedCounts().catch(() => undefined);
     await sweep();
   });
 
@@ -661,7 +823,12 @@ export default async function plugin(bb: BbPluginApi) {
         : null,
   });
 
-  bb.rpc.register(rpcContract, {
+  // Discoverable: the sidebar's Group By LRQ (Spools) and any future consumer
+  // read the queue state through these methods — `bb plugin rpc list lrq`
+  // shows them, so the contract's shapes can be copied instead of guessed.
+  bb.rpc.register(
+    rpcContract,
+    {
     async listLrqs() {
       const lrqs = await listLrqs();
       const summaries = [];
@@ -724,7 +891,16 @@ export default async function plugin(bb: BbPluginApi) {
       return { entry: queuedThreadDto({ ...entry, threadId }, title, null) };
     },
 
-    async shiftOut({ threadId }) {
+    async armPendingPark({ projectId, lrqId }) {
+    const lrq = await readLrq(lrqId);
+    if (lrq === null) throw new LrqError(`No LRQ ${lrqId}.`, { code: "not_found" });
+    pendingParks.set(projectId, { lrqId, armedAt: Date.now() });
+    bb.log.info(`pending park armed: the next new thread in ${projectId} parks onto "${lrq.name}"`);
+    announce();
+    return { armed: true };
+  },
+
+  async shiftOut({ threadId }) {
       await requireThread(threadId);
       return { removed: await shiftOut(threadId) };
     },
@@ -803,7 +979,13 @@ export default async function plugin(bb: BbPluginApi) {
         parkedCount: (await listEntries()).length,
       };
     },
-  });
+    },
+    {
+      experimental_discoverable: true,
+      experimental_description:
+        "The Linear Resource Queue's state and queue mutations: listLrqs reads the roster with every queue's parked threads, queueStatus/queueStatuses read one or all parked threads' live positions, and pushOnto/shiftOut/moveIntoTopPool park, unpark and reorder. Spools' Group By LRQ reads listLrqs.",
+    },
+  );
 
   // ---- The CLI --------------------------------------------------------------
 

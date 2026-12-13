@@ -904,6 +904,11 @@ export function useThreadGroups(args: {
     assembleGroup,
     spoolIdByThreadId,
     spoolSectionData,
+    // The LRQ read resolves (or refreshes) asynchronously AFTER the first
+    // pass that placed parked threads in Non-LRQ; without this dep the groups
+    // memo kept the empty-positions derivation forever (the Group By LRQ
+    // buckets never appeared until some unrelated dep re-ran the memo).
+    lrq,
   ]);
 
   /** The fixed Active deck: one duplicate card per running thread, a glance

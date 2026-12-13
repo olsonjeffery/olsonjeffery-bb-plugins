@@ -4,6 +4,28 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.2 — 2026-12-13
+
+### Fixed
+- **Group By LRQ stayed broken — the groups memo ignored the LRQ read.** The
+  `groups` derivation in `useThreadGroups` keyed on everything except the `lrq`
+  queue state, so the first pass (run before the read resolved, or while it sat
+  disabled in another grouping) placed every parked thread in the Non-LRQ
+  bucket and the buckets never appeared when the read landed. The read is now a
+  dependency of the derivation, and the LRQ hook returns one stable identity so
+  the re-derivation costs nothing while the data is unchanged. This is the root
+  cause 0.17.1's read-route swap could not reach.
+
+### Changed
+- **The Group By LRQ read no longer rides a cross-plugin rpc query.** Parked
+  positions come from the LRQ plugin's per-thread metadata (the `lrq` key it
+  writes on every park/shift) through the same core bulk metadata read the
+  spool membership uses; the roster (names, colors, top pools) is one
+  `listLrqs` `plugins.callRpc` read — the Thread Tags integration's route.
+  A failed metadata fetch keeps the previous rows (buckets stay through a
+  transient failure, reconciled by the next `lrq-changed` signal or
+  reconnect); a failed roster read keeps the buckets under fallback names.
+
 ## 0.17.1 — 2026-12-13
 
 ### Fixed

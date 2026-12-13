@@ -478,13 +478,21 @@ export function SpoolerThreadList({
   const sdk = useSdk();
 
   // The LRQ integration (bb-plugin-lrq): availability is the installed
-  // plugin row itself, the queue state is one typed listLrqs read through
-  // the rpc-query hook, and every write publishes the plugin's "lrq-changed"
-  // channel — which refreshes the read and reconnect reconciles.
+  // plugin row itself; the parked positions come from the LRQ plugin's own
+  // per-thread metadata through the core bulk metadata read (the spool
+  // membership's proven route), and the roster (names, colors, top pools)
+  // is one listLrqs callRpc read (the Thread Tags route). Every LRQ write
+  // publishes the plugin's "lrq-changed" channel, which refreshes both
+  // reads; a reconnect reconciles anything missed while offline.
   const lrqAvailability = useLrqAvailability(
     sdk as unknown as LrqSdkClient | null,
   );
-  const lrq = useLrqQueueState(lrqAvailability, grouping);
+  const lrq = useLrqQueueState(
+    sdk as unknown as LrqSdkClient | null,
+    lrqAvailability,
+    grouping,
+    threads,
+  );
   // The widget's gate is the verdict itself: null (still probing) and false
   // (absent/disabled/unhealthy) both hide the mode — only a settled
   // "available" offers it.

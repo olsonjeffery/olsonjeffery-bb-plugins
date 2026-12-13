@@ -3,7 +3,7 @@
 // the CLI's mark resolutions, the rosters, and the sweep's pruning.
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin from "./server.js";
 import type { rpcContract } from "./contract.js";
 
@@ -24,6 +24,8 @@ interface FakeThread {
 
 function makeHost(threads: FakeThread[] = []) {
   const store = new Map<string, FakeThread>(threads.map((thread) => [thread.id, thread]));
+  const queued = new Map<string, Array<Record<string, unknown>>>();
+  const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "lrq",
     sdk: {
@@ -59,8 +61,14 @@ function makeHost(threads: FakeThread[] = []) {
         },
         update: async () => ({}),
         stop: async () => ({}),
-        send: async () => ({}),
+        send: async (args: { threadId?: string; model?: string; input?: unknown }) => {
+          sent.push(args);
+          return {};
+        },
         markUnread: async () => ({}),
+        queuedMessages: {
+          list: async ({ threadId }: { threadId: string }) => queued.get(threadId) ?? [],
+        },
         experimental_listPluginMetadata: async ({ threadIds }: { threadIds: readonly string[] }) => ({
           threads: threadIds
             .map((threadId) => ({ threadId, metadata: store.get(threadId)?.metadata ?? null }))
@@ -103,7 +111,7 @@ function makeHost(threads: FakeThread[] = []) {
       },
     },
   });
-  return { bb, harness, store };
+  return { bb, harness, store, queued, sent };
 }
 
 async function load() {
@@ -273,5 +281,69 @@ describe("the LRQ server", () => {
     const list = await rpc(host, "listLrqs", null);
     expect(list.lrqs[0]?.queued).toHaveLength(1);
     expect(list.lrqs[0]?.queued[0]?.threadId).toBe("th_b");
+  });
+
+  it("the start nudge carries the LRQ's model", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    const nudge = host.sent.find((send) => send.threadId === "th_a");
+    expect(nudge).toBeDefined();
+    expect(nudge?.model).toBe("gpt-5");
+    expect(JSON.stringify(nudge?.input)).toContain("entered the top pool");
+  });
+
+  it("the dispatch hook holds a non-top-pool thread's rows", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    const hook = host.harness.inspection.registrations["hooks"]["message.dispatch"];
+    expect(hook).not.toBeNull();
+    const held = hook?.(makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: "th_b" }) }));
+    expect(held).toMatchObject({ action: "wait" });
+    const top = hook?.(makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: "th_a" }) }));
+    expect(top).toMatchObject({ action: "proceed" });
+  });
+
+  it("the dispatch hook holds a queued row on a thread already running", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await host.harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "th_a" }),
+    });
+    const hook = host.harness.inspection.registrations.hooks["message.dispatch"];
+    expect(hook).not.toBeNull();
+    const held = hook?.(makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: "th_a" }) }));
+    expect(held).toMatchObject({ action: "wait" });
+    // The thread goes idle: its own turn is over, so the row may go.
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    const released = hook?.(makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: "th_a" }) }));
+    expect(released).toMatchObject({ action: "proceed" });
+  });
+
+  it("a queued row counts as work: the scheduler will not nudge over it", async () => {
+    const lrq = await saveLrq(host);
+    // One row is already waiting before the thread parks: parkThread's own
+    // count refresh sees it, so no start nudge fires over the queued work.
+    host.queued.set("th_a", [makeQueueEntry({ threadId: "th_a" })] as never);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    const nudges = host.sent.filter((send) => send.threadId === "th_a");
+    expect(nudges).toHaveLength(0);
+  });
+
+  it("an armed pending park parks the next thread created in the project", async () => {
+    const lrq = await saveLrq(host);
+    host.store.set("th_new", { id: "th_new", title: "New", status: "idle", metadata: null });
+    const armed = await rpc(host, "armPendingPark", { projectId: "project-1", lrqId: lrq.id });
+    expect(armed.armed).toBe(true);
+    await host.harness.behavior.emitThreadEvent("thread.created", {
+      thread: makeThreadResponse({ id: "th_new", projectId: "project-1", createdAt: Date.now() }),
+    });
+    // The park runs behind the event handler; give it a beat to land.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const status = await rpc(host, "queueStatus", { threadId: "th_new" });
+    expect(status.position).toBe("top-pool");
   });
 });

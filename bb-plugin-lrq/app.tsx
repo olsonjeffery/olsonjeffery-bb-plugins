@@ -7,7 +7,7 @@
 // shows it dimmed), the parked-thread context segment above the composer,
 // and the LRQ badge on every parked thread's sidebar row.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -15,6 +15,11 @@ import {
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
 import "./app.css";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover.js";
 import { LrqSettingsSection } from "@/components/LrqSettingsSection.js";
 import {
   LrqBanner,
@@ -24,12 +29,28 @@ import {
 import { useLrqQuery, useLrqRpc, rpcErrorMessage } from "@/components/use-lrq.js";
 import { readableTextOn } from "@/lrq.js";
 
-/** The composer action row's LRQ dropdown: one button + popover picker. */
-function LrqComposerAction({ threadId }: { threadId: string | null }) {
+/**
+ * The composer action row's LRQ dropdown: one button + portal popover picker.
+ * On a thread's composer it parks / shifts / moves that thread; on the
+ * new-thread orchestrator it chooses the LRQ the created thread parks into
+ * (armed server-side the moment the composer submits).
+ */
+function LrqComposerAction({
+  threadId,
+  projectId,
+  onSubmitted,
+}: {
+  threadId: string | null;
+  projectId: string | null;
+  onSubmitted: (listener: () => void) => () => void;
+}) {
   const rpc = useLrqRpc();
   const navigate = useBbNavigate();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The new-thread composer's deferred choice; a thread's composer never reads it.
+  const [pendingLrqId, setPendingLrqId] = useState<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
   const lrqs = useLrqQuery(async () => (await rpc.call("listLrqs", null)).lrqs, "lrqs");
   const status = useLrqQuery(
     async () =>
@@ -41,21 +62,33 @@ function LrqComposerAction({ threadId }: { threadId: string | null }) {
   // shows its current LRQ.
   const currentLrqId = status.data?.position === "none" ? null : (status.data?.lrqId ?? null);
 
+  // A new-thread composer's pick only becomes a park once the thread exists:
+  // arm the server-side pending park the moment the composer submits.
   useEffect(() => {
-    if (!open) return;
-    const close = (event: MouseEvent) => {
-      if (!(event.target as HTMLElement | null)?.closest("[data-lrq-picker]")) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
+    if (threadId !== null) return;
+    return onSubmitted(() => {
+      const lrqId = pendingRef.current;
+      if (lrqId === null || projectId === null) return;
+      void rpc.call("armPendingPark", { projectId, lrqId }).catch(() => undefined);
+    });
+    // `onSubmitted` is stable per composer; the pick lives in a ref.
+  }, [threadId, projectId, onSubmitted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const lrqList = (lrqs.data ?? []).map((summary) => summary.lrq);
-  const current = lrqList.find((lrq) => lrq.id === currentLrqId);
+  const current =
+    threadId === null
+      ? lrqList.find((lrq) => lrq.id === pendingLrqId)
+      : lrqList.find((lrq) => lrq.id === currentLrqId);
 
   async function pick(lrqId: string | null) {
     setOpen(false);
-    if (threadId === null || lrqId === currentLrqId) return;
+    if (threadId === null) {
+      // The orchestrator: remember the choice; the park happens after send.
+      pendingRef.current = lrqId;
+      setPendingLrqId(lrqId);
+      return;
+    }
+    if (lrqId === currentLrqId) return;
     setBusy(true);
     try {
       if (lrqId === null) {
@@ -74,58 +107,63 @@ function LrqComposerAction({ threadId }: { threadId: string | null }) {
     }
   }
 
-  return (
-    <div className="relative" data-lrq-picker>
+  const pickerBody = lrqs.error !== null ? (
+    <p className="px-2 text-xs text-destructive">{rpcErrorMessage(lrqs.error)}</p>
+  ) : lrqList.length === 0 ? (
+    <div className="px-2 text-xs text-muted-foreground">
+      <p>No LRQs configured yet.</p>
       <button
         type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={
-          threadId === null
-            ? "Linear Resource Queues apply to threads; configure them in the LRQ plugin settings"
-            : current !== undefined
-              ? `In the Linear Resource Queue "${current.name}"`
-              : "Push this thread into a Linear Resource Queue"
-        }
-        disabled={threadId === null || busy}
-        onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-transparent px-2 text-xs font-medium hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-50"
+        className="mt-1 underline"
+        onClick={() => navigate.experimental_toSettings()}
       >
-        {current !== undefined ? (
-          <span
-            className="inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold"
-            style={{ backgroundColor: current.color, color: readableTextOn(current.color) }}
-          >
-            {current.name.slice(0, 1).toUpperCase()}
-          </span>
-        ) : (
-          <span className="h-2.5 w-2.5 rounded-full border border-current opacity-60" />
-        )}
-        {current !== undefined ? current.name : "LRQ"}
+        Open the LRQ settings
       </button>
-      {open && (
-        <div className="absolute bottom-full left-0 z-50 mb-1 w-64 rounded-lg border border-border bg-background p-2 shadow-lg">
+    </div>
+  ) : (
+    <LrqPickerRows
+      lrqs={lrqList}
+      currentLrqId={threadId === null ? pendingLrqId : currentLrqId}
+      onPick={(id) => void pick(id)}
+    />
+  );
+
+  return (
+    <div data-lrq-picker>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          disabled={busy}
+          title={
+            threadId === null
+              ? current !== undefined
+                ? `New threads park into the Linear Resource Queue "${current.name}" after you send`
+                : "Choose the Linear Resource Queue a new thread parks into after you send"
+              : current !== undefined
+                ? `In the Linear Resource Queue "${current.name}"`
+                : "Push this thread into a Linear Resource Queue"
+          }
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-transparent px-2 text-xs font-medium hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-state-active data-[state=open]:text-foreground"
+        >
+          {current !== undefined ? (
+            <span
+              className="inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold"
+              style={{ backgroundColor: current.color, color: readableTextOn(current.color) }}
+            >
+              {current.name.slice(0, 1).toUpperCase()}
+            </span>
+          ) : (
+            <span className="h-2.5 w-2.5 rounded-full border border-current opacity-60" />
+          )}
+          {current !== undefined ? current.name : "LRQ"}
+          {threadId === null && current !== undefined ? " (after send)" : ""}
+        </PopoverTrigger>
+        <PopoverContent side="top" align="start" sideOffset={6} className="w-64 p-2">
           <p className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
             Linear Resource Queue
           </p>
-          {lrqs.error !== null ? (
-            <p className="px-2 text-xs text-destructive">{rpcErrorMessage(lrqs.error)}</p>
-          ) : lrqList.length === 0 ? (
-            <div className="px-2 text-xs text-muted-foreground">
-              <p>No LRQs configured yet.</p>
-              <button
-                type="button"
-                className="mt-1 underline"
-                onClick={() => navigate.experimental_toSettings()}
-              >
-                Open the LRQ settings
-              </button>
-            </div>
-          ) : (
-            <LrqPickerRows lrqs={lrqList} currentLrqId={currentLrqId} onPick={(id) => void pick(id)} />
-          )}
-        </div>
-      )}
+          {pickerBody}
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }
@@ -138,7 +176,17 @@ function LrqComposerActionFromScope() {
   const scope = composer.scope;
   const threadId =
     scope.kind === "thread" || scope.kind === "queued-message" ? scope.threadId : null;
-  return <LrqComposerAction threadId={threadId} />;
+  const projectId = scope.projectId;
+  return (
+    <LrqComposerAction
+      threadId={threadId}
+      projectId={projectId}
+      onSubmitted={(listener) =>
+        // New-thread submissions create the thread the pick waits for.
+        composer.onSubmitted(listener)
+      }
+    />
+  );
 }
 
 /** The row badge's data: parked threads' LRQ assignments + colors. */

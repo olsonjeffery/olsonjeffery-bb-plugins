@@ -26,7 +26,6 @@ vi.spyOn(pluginSdk, "useSdk").mockImplementation(
 );
 function pinSdk(lrqAvailable: boolean): void {
   pinnedSdk = sdkFakes(lrqAvailable);
-  stubLrqQuery(lrqAvailable);
 }
 
 const app = await loadPluginApp(() => import("../../app"));
@@ -49,6 +48,19 @@ const buckets = [lrq];
 
 let listPluginsCalls = 0;
 
+// The parked positions read through the CORE bulk thread-metadata route (the
+// same read the spool membership uses): the lrq plugin's `lrq` key per thread.
+const lrqMetadataThreads = [
+  {
+    threadId: "thr_top",
+    metadata: { lrq: { lrqId: LRQ_ID, position: 0, queuedAt: 0 } },
+  },
+  {
+    threadId: "thr_queued",
+    metadata: { lrq: { lrqId: LRQ_ID, position: 1, queuedAt: 1 } },
+  },
+];
+
 function sdkFakes(lrqAvailable: boolean) {
   return {
     threads: {
@@ -61,7 +73,14 @@ function sdkFakes(lrqAvailable: boolean) {
       markUnread: async () => ({ ok: true }),
       context: async () => ({ usage: null }),
       defaultExecutionOptions: async () => null,
-      experimental_listPluginMetadata: async () => ({ threads: [] }),
+      experimental_listPluginMetadata: async (args: {
+        pluginId: string;
+      }) => ({
+        threads:
+          args.pluginId === "lrq"
+            ? lrqMetadataThreads
+            : [],
+      }),
       updatePluginMetadata: async () => ({ ok: true }),
     },
     providers: { models: async () => ({ models: [] }) },
@@ -86,6 +105,12 @@ function sdkFakes(lrqAvailable: boolean) {
             ]
           : [],
         };
+      },
+      // The roster read runs through plugins.callRpc (the Thread Tags route);
+      // it serves the plugin's real listLrqs payload.
+      callRpc: async (args: { method: string }) => {
+        if (args.method === "listLrqs") return listLrqsPayload;
+        throw new Error(`unexpected rpc ${args.method}`);
       },
     },
   };
@@ -134,21 +159,7 @@ const listLrqsPayload = {
   ],
 };
 
-let useRpcQuerySpy: ReturnType<typeof vi.spyOn> | null = null;
-function stubLrqQuery(lrqAvailable: boolean): void {
-  useRpcQuerySpy?.mockRestore();
-  useRpcQuerySpy = vi.spyOn(pluginSdk, "experimental_useRpcQuery").mockImplementation(
-    ((options: { enabled?: boolean }) => {
-      return {
-        data: options.enabled === true ? listLrqsPayload : undefined,
-        error: null,
-        isLoading: false,
-        isFetching: false,
-        refetch: async () => undefined,
-      };
-    }) as never,
-  );
-}
+
 
 function render(
   lrqAvailable: boolean,

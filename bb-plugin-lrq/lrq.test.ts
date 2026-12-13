@@ -107,17 +107,41 @@ describe("nextToStart", () => {
   );
 
   it("says so when the queue is empty", () => {
-    const next = nextToStart(definition, [], () => false);
+    const next = nextToStart(definition, []);
     expect(next.threadId).toBeNull();
   });
 
-  it("starts the first non-running top-pool thread", () => {
-    const next = nextToStart(definition, ["a", "b", "c"], (id) => id === "a");
+  it("starts the first idle top-pool thread", () => {
+    const next = nextToStart(definition, [
+      { threadId: "a", running: true, queued: 0 },
+      { threadId: "b", running: false, queued: 0 },
+      { threadId: "c", running: false, queued: 0 },
+    ]);
     expect(next.threadId).toBe("b");
   });
 
   it("never reaches below the top pool", () => {
-    const next = nextToStart(definition, ["a", "b", "c"], () => true);
+    const next = nextToStart(definition, [
+      { threadId: "a", running: true, queued: 0 },
+      { threadId: "b", running: true, queued: 0 },
+      { threadId: "c", running: false, queued: 0 },
+    ]);
+    expect(next.threadId).toBeNull();
+  });
+
+  it("skips a queued row without a nudge — queued work is work", () => {
+    const next = nextToStart(definition, [
+      { threadId: "a", running: false, queued: 2 },
+      { threadId: "b", running: false, queued: 0 },
+    ]);
+    expect(next.threadId).toBe("b");
+  });
+
+  it("waits when every top-pool thread is running or queued", () => {
+    const next = nextToStart(definition, [
+      { threadId: "a", running: true, queued: 0 },
+      { threadId: "b", running: false, queued: 1 },
+    ]);
     expect(next.threadId).toBeNull();
   });
 });
