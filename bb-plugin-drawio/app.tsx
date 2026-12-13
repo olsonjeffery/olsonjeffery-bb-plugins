@@ -94,11 +94,11 @@ export default definePluginApp((app) => {
     icon: "Workflow",
     group: "open",
     placement: "header",
-    item: ({ experimental_panel }) => ({
+    item: ({ panel }) => ({
       label: "Diagram",
       icon: "Workflow",
       run: () => {
-        openThreadBrowserFromAction(experimental_panel);
+        openThreadBrowserFromAction(panel);
       },
     }),
   });

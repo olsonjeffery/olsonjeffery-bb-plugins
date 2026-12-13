@@ -67,7 +67,7 @@ function renderThreads(
       activeProjectId: "proj_a",
       isCompactViewport: false,
       onNavigate: () => {},
-      searchQuery: "",
+      experimental_scrollElement: document.createElement("div"),
     },
     {
       sdk: sdkFakes(options.execution),
@@ -1739,7 +1739,7 @@ describe("folded row work", () => {
     }] });
     slot.rerender(createElement(threadList.component, {
       activeThreadId: null, activeProjectId: "proj_a", isCompactViewport: false,
-      onNavigate: () => {}, searchQuery: "",
+      onNavigate: () => {}, experimental_scrollElement: document.createElement("div"),
     }));
     // The meta line's rollup reads the loudest hidden state.
     const rollup = slot.container.querySelector(".spooler-row-rollup")!;
@@ -1755,7 +1755,7 @@ describe("render cost", () => {
     new Set(spy.mock.calls.map(([threadId]) => threadId));
   const props = {
     activeThreadId: null, activeProjectId: "proj_a", isCompactViewport: false,
-    onNavigate: () => {}, searchQuery: "",
+    onNavigate: () => {}, experimental_scrollElement: document.createElement("div"),
   };
 
   it("re-renders only the row whose thread changed when the host pushes a snapshot", () => {

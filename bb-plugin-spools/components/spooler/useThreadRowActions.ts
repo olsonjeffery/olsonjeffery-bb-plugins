@@ -57,9 +57,15 @@ export function toActionTarget(
     sectionId: thread.sectionId,
     isUnread: thread.isUnread,
     status: thread.status,
+    isHidden: thread.isHidden,
     environment:
       thread.environment && thread.environment.id
-        ? { id: thread.environment.id, path: thread.environment.path }
+        ? {
+            id: thread.environment.id,
+            path: thread.environment.path,
+            status: "ready",
+            hostLifecycle: "active",
+          }
         : null,
   };
 }

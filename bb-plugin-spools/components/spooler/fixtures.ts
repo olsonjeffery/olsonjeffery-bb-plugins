@@ -65,11 +65,18 @@ export function makeThread(fixture: ThreadFixture): PluginSidebarThread {
             workspaceDisplayKind: null,
           }
         : fixture.environment,
-    host: fixture.host === undefined ? { id: "host_1", name: "This Mac" } : fixture.host,
+    host:
+      fixture.host === undefined
+        ? { id: "host_1", name: "This Mac", experimental_icon: "Laptop" }
+        : fixture.host,
+    experimental_workEnvironmentIds:
+      fixture.experimental_workEnvironmentIds ?? [],
     createdAt: fixture.createdAt ?? NOW - DAY,
     updatedAt: fixture.updatedAt ?? NOW,
     lastReadAt: fixture.lastReadAt ?? NOW,
     latestAttentionAt: fixture.latestAttentionAt ?? fixture.updatedAt ?? NOW - DAY,
+    experimental_statusChangedAt:
+      fixture.experimental_statusChangedAt ?? fixture.createdAt ?? NOW - DAY,
   };
 }
 

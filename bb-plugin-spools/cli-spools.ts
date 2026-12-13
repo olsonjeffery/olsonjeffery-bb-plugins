@@ -53,9 +53,17 @@ async function loadWorld(bb: BbPluginApi): Promise<SpoolWorld> {
     for (const row of page) if (!seen.has(row.id)) rows.push(row);
   };
   // `archived` covers whatever the plain list excludes; merge so family
-  // joins and mv targets survive archiving.
-  collect(await bb.sdk.threads.list({}));
-  collect(await bb.sdk.threads.list({ archived: true }));
+  // joins and mv targets survive archiving. `threads.list` pages, so page
+  // until a short page ends the walk.
+  const listPage = async (offset: number) =>
+    bb.sdk.threads.list({ limit: 200, offset });
+  for (const base of [{}, { archived: true }]) {
+    for (let offset = 0; ; offset += 200) {
+      const page = await listPage(offset);
+      collect(page);
+      if (page.length < 200) break;
+    }
+  }
 
   const threads: SpoolThread[] = rows.map((row) => ({
     id: row.id,

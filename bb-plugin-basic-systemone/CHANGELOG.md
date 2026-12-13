@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-13
+
+- **SDK update**: `@get-bb/plugin-sdk` 0.6.157 → 0.6.255 (the version this
+  bb ships). No behavioral change; typecheck and tests pass against the new
+  declarations.
+
 ## 0.2.0 — 2026-11-29
 
 The Decision Model Query Library (DMQL): templated questions you author,

@@ -577,10 +577,12 @@ function sidebarThread(
     isHidden: false,
     environment: null,
     host: null,
+    experimental_workEnvironmentIds: [],
     createdAt: 0,
     updatedAt: 0,
     lastReadAt: null,
     latestAttentionAt: 0,
+    experimental_statusChangedAt: 0,
     ...overrides,
   };
 }
@@ -2705,6 +2707,7 @@ describe("persona thread header action", () => {
     pinnedAt: null,
     sectionId: null,
     isUnread: false,
+    isHidden: false,
     status: "idle",
     environment: null,
   });
@@ -2733,13 +2736,19 @@ describe("persona thread header action", () => {
       },
     };
     function Probe() {
-      const data = registration.useData!({ threadIds: [threadId] });
+      const target = targetFor(threadId);
+      const data = registration.useData!({
+        threadIds: [threadId],
+        experimental_threads: [target],
+      });
       const action = registration.item!({
-        thread: targetFor(threadId),
+        thread: target,
         data,
         sdk: null as never,
         navigate: navigate as never,
-        experimental_panel: null as never,
+        panel: null as never,
+        composer: null,
+        threadRequests: null as never,
       });
       if (action === null) return null;
       return createElement(

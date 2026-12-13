@@ -1372,6 +1372,7 @@ describe("persona pills", () => {
       query: "pir",
       projectId: null,
       threadId: null,
+      experimental_signal: new AbortController().signal,
     });
     expect(rows).toHaveLength(1);
     expect(rows[0]?.id).toBe(personaId);
@@ -1383,6 +1384,7 @@ describe("persona pills", () => {
       query: "",
       projectId: null,
       threadId: null,
+      experimental_signal: new AbortController().signal,
     });
     expect(after).toHaveLength(1);
   });

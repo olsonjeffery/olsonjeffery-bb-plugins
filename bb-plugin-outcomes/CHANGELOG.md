@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4 — 2026-12-13
+
+- **SDK update**: `@get-bb/plugin-sdk` 0.6.216 → 0.6.255 (the version this
+  bb ships). No behavioral change; typecheck and tests pass against the new
+  declarations.
+
 ## 0.4.3
 
 - **Delete an Outcome**: the editor's header carries a **Delete** button

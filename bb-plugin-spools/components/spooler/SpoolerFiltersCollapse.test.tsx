@@ -37,7 +37,7 @@ const props = {
   activeProjectId: "proj_a",
   isCompactViewport: false,
   onNavigate: () => {},
-  searchQuery: "",
+  experimental_scrollElement: document.createElement("div"),
 };
 
 function renderThreads(

@@ -190,7 +190,7 @@ function render(
       activeProjectId: "proj_a",
       isCompactViewport: false,
       onNavigate: () => {},
-      searchQuery: "",
+      experimental_scrollElement: document.createElement("div"),
     },
     {
       sdk: sdkFakes(lrqAvailable) as never,
@@ -378,7 +378,7 @@ describe("Group By LRQ", () => {
     activeProjectId: "proj_a",
     isCompactViewport: false,
     onNavigate: () => {},
-    searchQuery: "",
+    experimental_scrollElement: document.createElement("div"),
   };
 
   /** Mount in Group By LRQ and wait for the queue read to land. */

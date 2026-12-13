@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-13
+
+- **SDK update**: `@get-bb/plugin-sdk` 0.6.132 → 0.6.255 (the version this
+  bb ships). The thread-action context's `experimental_panel` was renamed to
+  `panel`; the header action now reads `panel`. No behavioral change; tests
+  pass.
+
 ## 0.3.0 — one header row
 
 - The plugin page's document view collapses to a **single header row**: the

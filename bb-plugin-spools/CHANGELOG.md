@@ -4,6 +4,16 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.7 — 2026-12-13
+
+### Changed
+- **SDK update**: `@get-bb/plugin-sdk` 0.6.132 → 0.6.255 (the version this
+  bb ships). The sidebar-list host props dropped `searchQuery` and require
+  `experimental_scrollElement`, sidebar rows carry the host's machine icon,
+  `threads.list` pages with a required `limit`, and action targets gained
+  `isHidden` plus the environment's setup state; fixtures, the CLI's thread
+  walk, and the tests follow. No behavioral change; tests pass.
+
 ## 0.17.6 — 2026-12-13
 
 ### Fixed

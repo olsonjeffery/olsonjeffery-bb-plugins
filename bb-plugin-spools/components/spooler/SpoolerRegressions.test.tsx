@@ -62,7 +62,7 @@ const app = await loadPluginApp(() => import("../../app"));
 const list = app.threadLists[0]!;
 const props = {
   activeThreadId: null, activeProjectId: "proj_a", isCompactViewport: false,
-  onNavigate: () => {}, searchQuery: "",
+  onNavigate: () => {}, experimental_scrollElement: document.createElement("div"),
 };
 const sdk: Record<string, unknown> = {
   threads: {
@@ -245,7 +245,7 @@ describe("sidebar behavior regressions", () => {
     });
     await act(async () => {});
     const before = probes.rowRenders;
-    slot.rerender(createElement(list.component, { ...props, searchQuery: "irrelevant-host-query" }));
+    slot.rerender(createElement(list.component, { ...props }));
     expect(probes.rowRenders).toBe(before);
   });
 

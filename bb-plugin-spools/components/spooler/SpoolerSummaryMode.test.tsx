@@ -90,7 +90,7 @@ function renderThreads(options: RenderOptions): RenderedSlot {
       activeProjectId: "proj_a",
       isCompactViewport: false,
       onNavigate: () => {},
-      searchQuery: "",
+      experimental_scrollElement: document.createElement("div"),
     },
     {
       sdk: sdkFakes(options.execution ?? null),
@@ -181,7 +181,7 @@ describe("threadSummary — show more information", () => {
         makeThread({
           id: "away",
           title: "Remote work",
-          host: { id: "host_2", name: "Edge Box" },
+          host: { id: "host_2", name: "Edge Box", experimental_icon: "Desktop" },
         }),
       ],
     });
@@ -202,7 +202,7 @@ describe("threadSummary — show more information", () => {
         activeProjectId: "proj_a",
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         sdk: fakes,
@@ -320,7 +320,7 @@ describe("thread-detail facts", () => {
             id: "env_f", name: null, branchName: "fix/drift", path: null,
             isWorktree: false, providerId: "p", workspaceDisplayKind: null,
           },
-          host: { id: "host_2", name: "Edge Box" },
+          host: { id: "host_2", name: "Edge Box", experimental_icon: "Desktop" },
         }),
         // Two more threads on the home host: "home" is whichever host runs
         // the most threads, and detail rows stay on the away thread only.

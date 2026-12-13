@@ -65,6 +65,7 @@ function toActionTarget(chat: RowChat): PluginThreadActionTarget {
     pinnedAt: chat.pinnedAt,
     sectionId: null,
     isUnread: false,
+    isHidden: false,
     status: chat.status as PluginThreadActionTarget["status"],
     environment: null,
   };

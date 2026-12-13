@@ -238,8 +238,8 @@ function newHost() {
         events: {
           list: async (args: {
             threadId: string;
-            afterSeq?: string;
-            limit?: string;
+            afterSeq?: string | number;
+            limit?: string | number;
             order?: "asc" | "desc";
             types?: readonly string[];
           }) => {

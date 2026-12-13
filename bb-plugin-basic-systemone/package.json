@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-basic-systemone",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
@@ -20,7 +20,7 @@
     "@radix-ui/react-slot": "^1.2.3"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.255",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -28,8 +28,8 @@
     "clsx": "^2.1.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "sonner": "^1.7.4",
-    "tailwind-merge": "^3.7.0",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },

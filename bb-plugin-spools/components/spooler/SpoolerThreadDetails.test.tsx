@@ -81,7 +81,7 @@ function renderThreads(
       activeProjectId: "proj_a",
       isCompactViewport: false,
       onNavigate: () => {},
-      searchQuery: "",
+      experimental_scrollElement: document.createElement("div"),
     },
     {
       sdk: options.sdk ?? sdkFakes(),
