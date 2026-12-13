@@ -125,10 +125,41 @@ export interface EngineDeps {
     timeoutMs: number,
   ) => Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }>;
   steer: (threadId: string, message: string) => Promise<void>;
+  /**
+   * Spawn a thread. `continuity` carries the spawn-continuity helpers the
+   * slot's assign* side effects resolved (see fireSpawnThread): project and
+   * environment placement beyond the default, and the LRQ the spawned thread
+   * parks onto (applied by the server after the spawn returns).
+   */
   spawn: (
     prompt: string,
     persona: { id: string; name: string } | null,
+    continuity?: SpawnContinuity,
   ) => Promise<string | null>;
+  /**
+   * The running thread's project id, for the assignSameProject helper.
+   * Null when the thread (or its project link) cannot be read.
+   */
+  threadProject: (threadId: string) => Promise<string | null>;
+  /**
+   * The running thread's environment id (its worktree), for the
+   * assignSameWorktree helper. Null when the thread has no environment.
+   */
+  threadWorktree: (threadId: string) => Promise<string | null>;
+  /**
+   * The running thread's LRQ assignment (lrqId + queue position + top-pool
+   * flag), for the assignSameLrq helper. Null when the thread is not parked
+   * or the LRQ plugin is unavailable.
+   */
+  threadLrq: (
+    threadId: string,
+  ) => Promise<{ lrqId: string; lrqName: string | null; position: number | null; inTopPool: boolean } | null>;
+  /** Park a spawned thread onto an LRQ (the assignSameLrq helper). */
+  parkOnLrq: (
+    lrqId: string,
+    threadId: string,
+    top: boolean,
+  ) => Promise<void>;
   failThread: (threadId: string, message: string) => Promise<void>;
   /** Plain stop, without a raised message (the notice/decision side effects use it). */
   stopThread: (threadId: string) => Promise<void>;
@@ -173,6 +204,29 @@ export interface EngineDeps {
 
 const RUN_KEY = "run:";
 const RUN_KEEP = 200;
+
+// ---- Spawn continuity --------------------------------------------------------
+
+/**
+ * The spawn-continuity helpers a slot resolved: the assign* side effects
+ * produce ONE thread with any of the chosen helpers applied, so they never
+ * spawn on their own — they configure the slot's next spawnThread (or the
+ * running thread itself, the default).
+ */
+export interface SpawnContinuity {
+  /** The running thread's project id (assignSameProject). */
+  projectId?: string;
+  /** The running thread's environment/worktree id (assignSameWorktree). */
+  reuseEnvironmentId?: string;
+  /** The running thread's LRQ assignment (assignSameLrq). */
+  lrq?: {
+    lrqId: string;
+    lrqName: string | null;
+    /** True = the top pool; otherwise a queue position to match. */
+    top: boolean;
+    position: number | null;
+  };
+}
 
 // ---- Corpus assembly (pure, testable) --------------------------------------
 
@@ -309,7 +363,11 @@ export function applyThreadIdTokens(
           effect.input === undefined ? effect : { ...effect, input: deep(effect.input) as JsonObject },
         tokenUsed,
       };
+    // The assign* helpers and moveSection carry no @thread_id token carriers.
     case "moveSection":
+    case "assignSameProject":
+    case "assignSameWorktree":
+    case "assignSameLrq":
       return { effect, tokenUsed };
   }
 }
@@ -322,6 +380,12 @@ function describeSideEffect(effect: SideEffect, slotLabel: string): string {
       return "steer/nudge";
     case "spawnThread":
       return effect.personaId !== undefined ? `spawn thread as persona ${effect.personaId}` : "spawn thread";
+    case "assignSameProject":
+      return effect.applyToThread === false ? "assign same project → next spawn" : "assign same project";
+    case "assignSameWorktree":
+      return effect.applyToThread === false ? "assign same worktree → next spawn" : "assign same worktree";
+    case "assignSameLrq":
+      return effect.applyToThread === false ? "assign same LRQ → next spawn" : "assign same LRQ";
     case "failThread":
       return "crash/fail thread";
     case "moveSection":
@@ -343,6 +407,13 @@ export async function fireSideEffects(
 ): Promise<SideEffectResult[]> {
   const results: SideEffectResult[] = [];
   if (slot === null) return results;
+  // The spawn-continuity helpers compose into ONE thread per slot: the
+  // assign* effects accumulate into `continuity` (or move onto the running
+  // thread itself when applyToThread is false), and the slot's spawnThread
+  // effects consume and clear it — every spawn gets the full set of chosen
+  // helpers applied, and no spawn inherits another spawn's assignments.
+  let continuity: SpawnContinuity = {};
+  let spawnSawContinuity = false;
   for (const rawEffect of slot.sideEffects) {
     const label = describeSideEffect(rawEffect, slot.label);
     // The @thread_id token: every side-effect input carrying it is rewritten
@@ -355,8 +426,25 @@ export async function fireSideEffects(
         ? ` (note: ${THREAD_ID_TOKEN} → ${context.threadId})`
         : ` (note: ${THREAD_ID_TOKEN} left as-is — no thread in this run)`
       : "";
+    if (effect.kind === "assignSameProject" || effect.kind === "assignSameWorktree" || effect.kind === "assignSameLrq") {
+      try {
+        const detail = await fireSpawnHelper(deps, effect, context, continuity);
+        results.push({ kind: effect.kind, label, ok: true, detail: detail + tokenNote });
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        results.push({ kind: effect.kind, label, ok: false, detail: detail + tokenNote });
+        deps.log.warn(`side effect failed (${label}): ${detail}`);
+      }
+      continue;
+    }
     try {
-      const detail = await fireSideEffect(deps, effect, context);
+      const detail = await fireSideEffect(deps, effect, context, {
+        continuity: effect.kind === "spawnThread" ? continuity : undefined,
+      });
+      if (effect.kind === "spawnThread") {
+        if (hasContinuity(continuity)) spawnSawContinuity = true;
+        continuity = {};
+      }
       results.push({ kind: effect.kind, label, ok: true, detail: detail + tokenNote });
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
@@ -364,13 +452,108 @@ export async function fireSideEffects(
       deps.log.warn(`side effect failed (${label}): ${detail}`);
     }
   }
+  // A helper staged for the next spawn with no spawnThread after it: legible,
+  // never silently dropped.
+  if (!spawnSawContinuity && hasContinuity(continuity)) {
+    const leftovers = continuityNames(continuity);
+    results.push({
+      kind: "assignSame",
+      label: "assign same (spawn continuity)",
+      ok: false,
+      detail: `${leftovers} staged with no Spawn thread side effect in this slot to apply them to; nothing was assigned`,
+    });
+  }
   return results;
+}
+
+function hasContinuity(continuity: SpawnContinuity): boolean {
+  return continuity.projectId !== undefined || continuity.reuseEnvironmentId !== undefined || continuity.lrq !== undefined;
+}
+
+function continuityNames(continuity: SpawnContinuity): string {
+  const names: string[] = [];
+  if (continuity.projectId !== undefined) names.push("same project");
+  if (continuity.reuseEnvironmentId !== undefined) names.push("same worktree");
+  if (continuity.lrq !== undefined) names.push("same LRQ");
+  return names.join(", ");
+}
+
+/**
+ * One spawn-continuity helper (assignSameProject / assignSameWorktree /
+ * assignSameLrq). With `applyToThread` true (the default) the helper
+ * resolves the running thread's assignment into the slot's `continuity`
+ * for the next spawnThread; with false it applies the assignment to the
+ * running thread itself (project: no-op note when it already matches;
+ * worktree/LQR: refused legibly — an attachment cannot be swapped after the
+ * fact the way a spawn's placement can).
+ */
+async function fireSpawnHelper(
+  deps: EngineDeps,
+  effect: Extract<SideEffect, { kind: "assignSameProject" | "assignSameWorktree" | "assignSameLrq" }>,
+  context: { threadId: string | null; runId: string },
+  continuity: SpawnContinuity,
+): Promise<string> {
+  if (context.threadId === null) {
+    throw new Error(
+      `no thread to copy an assignment from: run the Outcome against a thread for ${effect.kind} side effects`,
+    );
+  }
+  if (effect.applyToThread === false) {
+    switch (effect.kind) {
+      case "assignSameProject":
+        return "already in the running thread's project — nothing to change";
+      case "assignSameWorktree":
+        throw new Error(
+          "the running thread's worktree cannot be reassigned after the fact; use the assignSameWorktree default (applies to the slot's spawned thread) instead",
+        );
+      case "assignSameLrq":
+        throw new Error(
+          "the running thread cannot park itself onto another LRQ here; use the assignSameLrq default (applies to the slot's spawned thread) instead",
+        );
+    }
+  }
+  switch (effect.kind) {
+    case "assignSameProject": {
+      const projectId = await deps.threadProject(context.threadId);
+      if (projectId === null) {
+        throw new Error("the running thread's project could not be read");
+      }
+      continuity.projectId = projectId;
+      return `same project (${projectId}) staged for the slot's spawned thread`;
+    }
+    case "assignSameWorktree": {
+      const environmentId = await deps.threadWorktree(context.threadId);
+      if (environmentId === null) {
+        throw new Error(
+          "the running thread has no worktree/environment to reuse (a server-placed thread has none); spawn continuity needs an environment-backed thread",
+        );
+      }
+      continuity.reuseEnvironmentId = environmentId;
+      return `same worktree (${environmentId}) staged for the slot's spawned thread`;
+    }
+    case "assignSameLrq": {
+      const assignment = await deps.threadLrq(context.threadId);
+      if (assignment === null) {
+        throw new Error(
+          "the running thread is not parked onto a Linear Resource Queue (is the LRQ plugin installed and the thread queued?)",
+        );
+      }
+      continuity.lrq = {
+        lrqId: assignment.lrqId,
+        lrqName: assignment.lrqName,
+        top: effect.top === true || assignment.inTopPool,
+        position: assignment.position,
+      };
+      return `same LRQ${assignment.lrqName !== null ? ` "${assignment.lrqName}"` : ` ${assignment.lrqId}`} (${effect.top === true ? "top pool" : assignment.inTopPool ? "top pool (inherited)" : `position ${assignment.position ?? "?"}`}) staged for the slot's spawned thread`;
+    }
+  }
 }
 
 async function fireSideEffect(
   deps: EngineDeps,
   effect: SideEffect,
   context: { threadId: string | null; runId: string },
+  spawnOptions?: { continuity?: SpawnContinuity },
 ): Promise<string> {
   switch (effect.kind) {
     case "bash": {
@@ -401,9 +584,37 @@ async function fireSideEffect(
       if (effect.personaId !== undefined && persona === null) {
         throw new Error(`persona ${effect.personaId} not found (is the Personas plugin installed?)`);
       }
-      const threadId = await deps.spawn(effect.prompt, persona);
+      const continuity = spawnOptions?.continuity;
+      const threadId = await deps.spawn(effect.prompt, persona, continuity);
       if (threadId === null) throw new Error("the thread spawn failed");
-      return `spawned thread ${threadId}${persona !== null ? ` as persona ${persona.name}` : ""}`;
+      // The assignSameLrq helper: park the freshly spawned thread onto the
+      // running thread's LRQ. A park failure is recorded, not swallowed.
+      const notes: string[] = [];
+      if (continuity !== undefined && continuity.lrq !== undefined) {
+        try {
+          await deps.parkOnLrq(
+            continuity.lrq.lrqId,
+            threadId,
+            continuity.lrq.top || continuity.lrq.position === 0,
+          );
+          notes.push(
+            `parked onto LRQ${continuity.lrq.lrqName !== null ? ` "${continuity.lrq.lrqName}"` : ` ${continuity.lrq.lrqId}`}`,
+          );
+        } catch (cause) {
+          notes.push(
+            `LRQ park failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          );
+        }
+      }
+      const continuityNotes: string[] = [];
+      if (continuity?.projectId !== undefined) continuityNotes.push("same project");
+      if (continuity?.reuseEnvironmentId !== undefined) continuityNotes.push("same worktree");
+      return (
+        `spawned thread ${threadId}` +
+        (persona !== null ? ` as persona ${persona.name}` : "") +
+        (continuityNotes.length > 0 ? ` (${continuityNotes.join(", ")})` : "") +
+        (notes.length > 0 ? `; ${notes.join("; ")}` : "")
+      );
     }
     case "failThread": {
       if (context.threadId === null) {
@@ -510,8 +721,7 @@ async function fireSideEffect(
             deps,
             { id: `decision-${answer}`, label: `user chose ${answer}`, sideEffects: branch },
             context,
-          );
-          for (const result of results) {
+          );          for (const result of results) {
             await deps.recordRunEffect(context.runId, result);
           }
           await deps.recordRunEffect(context.runId, {
@@ -537,6 +747,11 @@ async function fireSideEffect(
       const result = await deps.pluginRpc(effect.pluginId, effect.method, effect.input);
       return `rpc answered: ${JSON.stringify(result ?? null).slice(0, 500)}`;
     }
+    // The assign* helpers fire through fireSpawnHelper, never here.
+    case "assignSameProject":
+    case "assignSameWorktree":
+    case "assignSameLrq":
+      throw new Error(`${effect.kind} side effects fire through the spawn-continuity path`);
   }
 }
 

@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog.js";
 import { Textarea } from "@/components/ui/textarea.js";
 import { PRE_ACTION_LABELS, TRIGGER_LABELS, type PreActionKind, type SideEffect } from "@/outcomes.js";
-import type { OutcomesRpc } from "@/components/use-outcomes.js";
+import { rpcErrorMessage, useOutcomesQuery, useOutcomesRpc, type OutcomesRpc } from "@/components/use-outcomes.js";
 import {
   TRIGGER_OPTIONS,
   newPreAction,
@@ -50,6 +50,10 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedEntry = entries.find((entry) => entry.uniqueName === draft.dmqlEntry) ?? null;
+  // The persona and LRQ dropdowns: loaded once, empty when their plugins
+  // are absent (the spawn side effect then shows no picker).
+  const personas = useOutcomesQuery(async () => (await rpc.call("personaOptions", null)).personas, "personas");
+  const lrqs = useOutcomesQuery(async () => (await rpc.call("lrqOptions", null)).lrqs, "lrqs");
 
   const patch = (next: Partial<EditorOutcome>) => setDraft((current) => ({ ...current, ...next }));
 
@@ -275,6 +279,8 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
           <ConstraintsEditor
             constraints={draft.constraints}
             onChange={(constraints) => patch({ constraints })}
+            personas={personas.data ?? []}
+            lrqs={lrqs.data ?? []}
           />
         </section>
       </div>
@@ -549,9 +555,13 @@ function TriggerFields({
 function ConstraintsEditor({
   constraints,
   onChange,
+  personas,
+  lrqs,
 }: {
   constraints: EditorConstraints;
   onChange: (next: EditorConstraints) => void;
+  personas: Array<{ id: string; name: string; emoji?: string }>;
+  lrqs: Array<{ id: string; name: string; color: string }>;
 }) {
   return (
     <div className="space-y-2 rounded border border-border p-2">
@@ -573,9 +583,9 @@ function ConstraintsEditor({
       </div>
       {constraints.kind === "noul" && (
         <div className="space-y-2">
-          <SlotEditor label="Success slot" slot={constraints.successSlot} onChange={(slot) => onChange({ ...constraints, successSlot: slot })} />
-          <SlotEditor label="Failure slot" slot={constraints.failureSlot} onChange={(slot) => onChange({ ...constraints, failureSlot: slot })} />
-          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} />
+          <SlotEditor label="Success slot" slot={constraints.successSlot} onChange={(slot) => onChange({ ...constraints, successSlot: slot })} personas={personas} lrqs={lrqs} />
+          <SlotEditor label="Failure slot" slot={constraints.failureSlot} onChange={(slot) => onChange({ ...constraints, failureSlot: slot })} personas={personas} lrqs={lrqs} />
+          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} personas={personas} lrqs={lrqs} />
         </div>
       )}
       {constraints.kind === "choice" && (
@@ -588,6 +598,8 @@ function ConstraintsEditor({
               key={slot.id}
               label={`Choice ${index + 1}`}
               slot={slot}
+              personas={personas}
+              lrqs={lrqs}
               onChange={(next) =>
                 onChange({ ...constraints, choiceSlots: constraints.choiceSlots.map((s, i) => (i === index ? next : s)) })
               }
@@ -610,7 +622,7 @@ function ConstraintsEditor({
           >
             Add choice slot
           </Button>
-          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} />
+          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} personas={personas} lrqs={lrqs} />
         </div>
       )}
       {constraints.kind === "score" && (
@@ -623,6 +635,8 @@ function ConstraintsEditor({
               key={slot.id}
               label={`Point ${index}`}
               slot={slot}
+              personas={personas}
+              lrqs={lrqs}
               onChange={(next) =>
                 onChange({ ...constraints, pointSlots: constraints.pointSlots.map((s, i) => (i === index ? next : s)) })
               }
@@ -645,7 +659,7 @@ function ConstraintsEditor({
           >
             Add point slot
           </Button>
-          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} />
+          <SlotEditor label="Below-threshold slot" slot={constraints.belowThresholdSlot} onChange={(slot) => onChange({ ...constraints, belowThresholdSlot: slot })} personas={personas} lrqs={lrqs} />
         </div>
       )}
     </div>
@@ -657,11 +671,15 @@ function SlotEditor({
   slot,
   onChange,
   onRemove,
+  personas,
+  lrqs,
 }: {
   label: string;
   slot: EditorSlot;
   onChange: (next: EditorSlot) => void;
   onRemove?: () => void;
+  personas: Array<{ id: string; name: string; emoji?: string }>;
+  lrqs: Array<{ id: string; name: string; color: string }>;
 }) {
   return (
     <div className="rounded border border-border/60 p-2">
@@ -685,6 +703,8 @@ function SlotEditor({
           onChange={(effects) => onChange({ ...slot, sideEffects: effects })}
           what={`${label} side effect`}
           depth={1}
+          personas={personas}
+          lrqs={lrqs}
         />
       </div>
     </div>
@@ -702,11 +722,15 @@ function SideEffectList({
   onChange,
   what,
   depth,
+  personas,
+  lrqs,
 }: {
   effects: SideEffect[];
   onChange: (next: SideEffect[]) => void;
   what: string;
   depth: number;
+  personas: Array<{ id: string; name: string; emoji?: string }>;
+  lrqs: Array<{ id: string; name: string; color: string }>;
 }) {
   return (
     <div className="space-y-1">
@@ -728,6 +752,8 @@ function SideEffectList({
             <SideEffectFields
               effect={effect}
               depth={depth}
+              personas={personas}
+              lrqs={lrqs}
               onChange={(next) => onChange(effects.map((e, i) => (i === index ? next : e)))}
             />
           </li>
@@ -749,6 +775,9 @@ function SideEffectList({
           <option value="bash">a. Bash / tool call</option>
           <option value="steer">b. Steer / nudge</option>
           <option value="spawnThread">c. Spawn new thread</option>
+          <option value="assignSameProject">c+. Assign same project in spawned thread</option>
+          <option value="assignSameWorktree">c+. Assign same worktree in spawned thread</option>
+          <option value="assignSameLrq">c+. Assign same LRQ in spawned thread</option>
           <option value="failThread">d. Crash / fail thread</option>
           <option value="moveSection">e. Move to sidenav section</option>
           <option value="noticeUser">f. Raise notice to user</option>
@@ -764,10 +793,14 @@ function SideEffectFields({
   effect,
   onChange,
   depth,
+  personas,
+  lrqs,
 }: {
   effect: SideEffect;
   onChange: (next: SideEffect) => void;
   depth: number;
+  personas: Array<{ id: string; name: string; emoji?: string }>;
+  lrqs: Array<{ id: string; name: string; color: string }>;
 }) {
   switch (effect.kind) {
     case "bash":
@@ -797,14 +830,56 @@ function SideEffectFields({
             placeholder="prompt for the new thread"
             onChange={(event) => onChange({ ...effect, prompt: event.target.value })}
           />
-          <Input
-            className="h-6 w-40 text-xs"
+          <NativeSelect
+            className="h-6 w-44 text-xs"
             value={effect.personaId ?? ""}
-            placeholder="persona id (optional)"
+            title={personas.length === 0 ? "The Personas plugin is not installed" : "Bind the spawned thread to a persona"}
             onChange={(event) =>
               onChange({ ...effect, personaId: event.target.value === "" ? undefined : event.target.value })
             }
-          />
+          >
+            <option value="">no persona</option>
+            {personas.map((persona) => (
+              <option key={persona.id} value={persona.id}>
+                {persona.emoji !== undefined ? `${persona.emoji} ` : ""}
+                {persona.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+      );
+    case "assignSameProject":
+    case "assignSameWorktree":
+    case "assignSameLrq":
+      return (
+        <div className="flex flex-1 items-center gap-2 text-xs text-muted-foreground">
+          <label className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={effect.applyToThread !== false}
+              onChange={(event) => onChange({ ...effect, applyToThread: event.target.checked })}
+            />
+            apply to the slot's spawned thread
+          </label>
+          {effect.kind === "assignSameWorktree" && (
+            <span>reuses the running thread's environment (worktree) at spawn</span>
+          )}
+          {effect.kind === "assignSameProject" && (
+            <span>the spawned thread joins the running thread's project</span>
+          )}
+          {effect.kind === "assignSameLrq" && (
+            <>
+              <span>parks the spawned thread onto the running thread's LRQ</span>
+              <label className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={effect.top === true}
+                  onChange={(event) => onChange({ ...effect, top: event.target.checked })}
+                />
+                top pool
+              </label>
+            </>
+          )}
         </div>
       );
     case "failThread":
@@ -908,6 +983,8 @@ function SideEffectFields({
                 onChange={(acceptEffects) => onChange({ ...effect, acceptEffects })}
                 what="accept branch"
                 depth={depth + 1}
+                personas={personas}
+                lrqs={lrqs}
               />
             </div>
             <div className="rounded border border-border/60 p-1.5">
@@ -917,6 +994,8 @@ function SideEffectFields({
                 onChange={(rejectEffects) => onChange({ ...effect, rejectEffects })}
                 what="reject branch"
                 depth={depth + 1}
+                personas={personas}
+                lrqs={lrqs}
               />
             </div>
           </div>

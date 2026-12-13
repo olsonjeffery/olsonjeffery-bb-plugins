@@ -82,6 +82,12 @@ export function newSideEffect(kind: SideEffect["kind"]): EditorSideEffect {
       return { kind, message: "" };
     case "spawnThread":
       return { kind, prompt: "" };
+    case "assignSameProject":
+      return { kind, applyToThread: true };
+    case "assignSameWorktree":
+      return { kind, applyToThread: true };
+    case "assignSameLrq":
+      return { kind, applyToThread: true, top: false };
     case "failThread":
       return { kind, message: "" };
     case "moveSection":

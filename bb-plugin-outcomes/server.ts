@@ -406,19 +406,28 @@ export default async function plugin(bb: BbPluginApi) {
         originPluginId: bb.pluginId,
       });
     },
-    spawn: async (prompt, persona) => {
-      // The source thread's project/environment, else the first project.
+    spawn: async (prompt, persona, continuity) => {
+      // Placement: the running thread's project (the assignSameProject
+      // helper staged it), else this plugin's default — the first project.
       let projectId: string | undefined;
-      let environment: { type: "project-default" } | { type: "reuse"; environmentId: string } = {
-        type: "project-default",
-      };
-      try {
-        const projects = await bb.sdk.projects.list();
-        projectId = projects[0]?.id;
-      } catch {
-        projectId = undefined;
+      if (continuity?.projectId !== undefined) {
+        projectId = continuity.projectId;
+      } else {
+        try {
+          const projects = await bb.sdk.projects.list();
+          projectId = projects[0]?.id;
+        } catch {
+          projectId = undefined;
+        }
       }
       if (projectId === undefined) throw new Error("no project available to spawn a thread in");
+      // Environment: the assignSameWorktree helper reuses the running
+      // thread's environment (its worktree) verbatim; the default is the
+      // project's default environment.
+      const environment: { type: "project-default" } | { type: "reuse"; environmentId: string } =
+        continuity?.reuseEnvironmentId !== undefined
+          ? { type: "reuse", environmentId: continuity.reuseEnvironmentId }
+          : { type: "project-default" };
       const input: Array<{ type: "text"; text: string; mentions: unknown[] }> = [];
       if (persona !== null) {
         // A persona spawn rides the Personas plugin's mention pill: the
@@ -448,7 +457,56 @@ export default async function plugin(bb: BbPluginApi) {
         title: `Outcome spawn: ${prompt.slice(0, 60)}`,
       };
       const thread = await bb.sdk.threads.spawn(spawnArgs as never);
+      // The assignSameLrq park happens after the spawn returns, in the
+      // engine's spawnThread case (deps.parkOnLrq), so the run record keeps
+      // one owner for the park's success/failure legibility.
       return thread.id;
+    },
+    threadProject: async (threadId) => {
+      try {
+        const thread = await bb.sdk.threads.get({ threadId });
+        return thread.projectId ?? null;
+      } catch {
+        return null;
+      }
+    },
+    threadWorktree: async (threadId) => threadEnvironment(threadId),
+    threadLrq: async (threadId) => {
+      try {
+        const read = await bb.sdk.plugins.callRpc<{
+          assignments: Array<{
+            threadId: string;
+            lrqId: string;
+            position: number | null;
+            inTopPool: boolean;
+            lrqName: string | null;
+          }>;
+        }>({
+          pluginId: "lrq",
+          method: "threadAssignments",
+          input: { threadIds: [threadId] } as never,
+          outputSchema: z.unknown() as never,
+        });
+        const row = read.assignments.find((entry) => entry.threadId === threadId);
+        if (row === undefined) return null;
+        return {
+          lrqId: row.lrqId,
+          lrqName: row.lrqName ?? null,
+          position: row.position ?? null,
+          inTopPool: row.inTopPool === true,
+        };
+      } catch (cause) {
+        bb.log.debug(`LRQ assignment read failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        return null;
+      }
+    },
+    parkOnLrq: async (lrqId, threadId, top) => {
+      await bb.sdk.plugins.callRpc({
+        pluginId: "lrq",
+        method: "pushOnto",
+        input: { lrqId, threadId, top } as never,
+        outputSchema: z.unknown() as never,
+      });
     },
     stopThread: async (threadId) => {
       await bb.sdk.threads.stop({ threadId });
@@ -664,6 +722,52 @@ export default async function plugin(bb: BbPluginApi) {
 
     async listSections() {
       return { sections: await deps.sections() };
+    },
+
+    async personaOptions() {
+      try {
+        const read = await bb.sdk.plugins.callRpc<{
+          personas: Array<{ id: string; name: string; emoji?: string }>;
+        }>({
+          pluginId: "personas",
+          method: "listPersonas",
+          input: null,
+          outputSchema: z.unknown() as never,
+        });
+        return {
+          personas: read.personas
+            .filter((persona) => persona.name.trim() !== "")
+            .map((persona) => ({
+              id: persona.id,
+              name: persona.name,
+              ...(typeof persona.emoji === "string" ? { emoji: persona.emoji } : {}),
+            })),
+        };
+      } catch {
+        return { personas: [] };
+      }
+    },
+
+    async lrqOptions() {
+      try {
+        const read = await bb.sdk.plugins.callRpc<{
+          lrqs: Array<{ lrq: { id: string; name: string; color: string } }>;
+        }>({
+          pluginId: "lrq",
+          method: "listLrqs",
+          input: null,
+          outputSchema: z.unknown() as never,
+        });
+        return {
+          lrqs: read.lrqs.map((row) => ({
+            id: row.lrq.id,
+            name: row.lrq.name,
+            color: row.lrq.color,
+          })),
+        };
+      } catch {
+        return { lrqs: [] };
+      }
     },
 
     async previewInputs({ id, threadId }) {

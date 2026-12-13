@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 — 2026-12-13
+
+- **Composable spawn-continuity side effects.** `Spawn Thread` is no longer
+  the only way a spawned thread can carry its parent's context: three new
+  side-effect kinds compose into it — `assignSameProject`,
+  `assignSameWorktree`, and `assignSameLrq` (assign same Linear Resource
+  Queue). They never spawn on their own; each reads the running thread's
+  assignment and stages it for the slot's next `spawnThread`, so any chosen
+  combination produces ONE thread with those assignments applied — the goal
+  being robust thread continuity. Project placement and worktree reuse ride
+  the spawn itself (`environment: reuse`); the LRQ park runs through the LRQ
+  plugin's `pushOnto` right after the spawn (`top: true` forces the top
+  pool, otherwise the running thread's queue position is matched), and a
+  park failure is recorded on the spawn's result, never silent. Helpers
+  staged with no following spawn are recorded as leftovers; helpers with no
+  running thread refuse legibly. New tests cover normalization, the
+  composition, the no-leak-between-spawns rule, and every failure path.
+- **The Spawn Thread persona is now a dropdown.** The editor's persona id
+  text box is replaced by a picker fed by the new `personaOptions` RPC
+  (the Personas library, empty when Personas is absent), matching the LRQ
+  picker's new `lrqOptions` RPC. Typecheck and tests pass.
+
 ## 0.4.5 — 2026-12-13
 
 - **Fix: the editor's Delete button did nothing.** Its confirmation went

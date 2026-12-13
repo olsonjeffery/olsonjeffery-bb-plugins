@@ -170,6 +170,19 @@ export type SideEffect =
       prompt: string;
       personaId?: string; // the Personas plugin's persona id, when set
     }
+  | {
+      kind: "assignSameProject"; // spawn-continuity helper: the spawned thread joins the running thread's project
+      applyToThread?: boolean; // false = apply to the next spawnThread instead (default true)
+    }
+  | {
+      kind: "assignSameWorktree"; // spawn-continuity helper: the spawned thread reuses the running thread's worktree/environment
+      applyToThread?: boolean; // false = apply to the next spawnThread instead (default true)
+    }
+  | {
+      kind: "assignSameLrq"; // spawn-continuity helper: the spawned thread parks onto the running thread's Linear Resource Queue
+      applyToThread?: boolean; // false = apply to the next spawnThread instead (default true)
+      top?: boolean; // true = park at the top pool (default: the running thread's position)
+    }
   | { kind: "failThread"; message: string } // d. crash/fail the thread, raise a custom message
   | { kind: "moveSection"; sectionName: string } // e. move the thread's ticket to a given sidenav section (core sections; the Spools sidebar reads them)
   | {
@@ -199,6 +212,9 @@ export const SIDE_EFFECT_KINDS = [
   "bash",
   "steer",
   "spawnThread",
+  "assignSameProject",
+  "assignSameWorktree",
+  "assignSameLrq",
   "failThread",
   "moveSection",
   "noticeUser",
@@ -433,6 +449,21 @@ function normalizeSideEffect(raw: unknown, what: string, depth = 0): SideEffect 
       const personaId = typeof raw["personaId"] === "string" && raw["personaId"].trim() !== "" ? raw["personaId"].trim() : undefined;
       return { kind: "spawnThread", prompt, ...(personaId !== undefined ? { personaId } : {}) };
     }
+    case "assignSameProject":
+    case "assignSameWorktree": {
+      const kind = raw["kind"] as "assignSameProject" | "assignSameWorktree";
+      const applyToThread = raw["applyToThread"] === undefined ? undefined : raw["applyToThread"] !== false;
+      return { kind, ...(applyToThread !== undefined ? { applyToThread } : {}) };
+    }
+    case "assignSameLrq": {
+      const applyToThread = raw["applyToThread"] === undefined ? undefined : raw["applyToThread"] !== false;
+      const top = raw["top"] === undefined ? undefined : raw["top"] === true;
+      return {
+        kind: "assignSameLrq",
+        ...(applyToThread !== undefined ? { applyToThread } : {}),
+        ...(top !== undefined ? { top } : {}),
+      };
+    }
     case "failThread":
       return { kind: "failThread", message: assertNonEmptyString(raw["message"], `${what} failThread side effect's message`, { max: 20_000 }) };
     case "moveSection":
@@ -641,6 +672,9 @@ export const SIDE_EFFECT_LABELS: Record<(typeof SIDE_EFFECT_KINDS)[number], stri
   bash: "Bash / tool call",
   steer: "Steer / nudge",
   spawnThread: "Spawn thread",
+  assignSameProject: "Assign same project (spawn)",
+  assignSameWorktree: "Assign same worktree (spawn)",
+  assignSameLrq: "Assign same LRQ (spawn)",
   failThread: "Crash / fail thread",
   moveSection: "Move to sidenav section",
   noticeUser: "Raise notice to user",

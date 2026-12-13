@@ -87,6 +87,18 @@ export const sectionSchema = z.object({
   name: z.string(),
 });
 
+export const personaOptionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  emoji: z.string().optional(),
+});
+
+export const lrqOptionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: z.string(),
+});
+
 export const rpcContract = defineRpcContract({
   /** SystemOne designation + library counts; the dashboard's first call. */
   status: {
@@ -134,6 +146,16 @@ export const rpcContract = defineRpcContract({
   listSections: {
     input: z.null(),
     output: z.object({ sections: z.array(sectionSchema) }),
+  },
+  /** The Personas library (empty when Personas is absent) for the spawn dropdown. */
+  personaOptions: {
+    input: z.null(),
+    output: z.object({ personas: z.array(personaOptionSchema) }),
+  },
+  /** The LRQ roster (empty when the LRQ plugin is absent or holds no queues). */
+  lrqOptions: {
+    input: z.null(),
+    output: z.object({ lrqs: z.array(lrqOptionSchema) }),
   },
 
   /** Dry-run: what the pre-actions would collect for a thread, right now. */

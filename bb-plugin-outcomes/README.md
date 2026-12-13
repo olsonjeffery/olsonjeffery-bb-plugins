@@ -33,8 +33,12 @@ downstream plugins through the `pluginRpc` seam.
    probe, stdout captured) · steer/nudge the thread · every side effect's
    string inputs substitute the **`@thread_id` token** with the running
    thread's ID at fire time (with no thread the token is left as-is; the run
-   record notes the substitution) · spawn a new thread
-   (optionally as a Persona) · crash/fail the thread with a custom message ·
+   record notes the substitution) · spawn a new thread (optionally bound to
+   a Persona picked from a dropdown) · **composable spawn-continuity
+   helpers** — assign same project, assign same worktree, and assign same
+   Linear Resource Queue in the spawned thread (they never spawn on their
+   own; they compose into one thread with any of the chosen assignments
+   applied, for robust thread continuity) · crash/fail the thread with a custom message ·
    move the thread to a sidenav section · **raise a notice to the user** (the
    thread stops, gets a "needs attention" unread flag + sidebar badge, a
    timeline message is posted, and a push notification is sent — each step
@@ -83,7 +87,15 @@ downstream plugins through the `pluginRpc` seam.
 - `hung` is a one-minute background scan of running threads' newest event age.
 - `spawnThread` binds a persona through the Personas plugin's mention-pill
   binding; a missing Personas plugin fails that side effect legibly in the run
-  record.
+  record. The persona is picked from a dropdown fed by the Personas library
+  (empty when Personas is absent).
+- The spawn-continuity helpers (`assignSameProject`, `assignSameWorktree`,
+  `assignSameLrq`) read the running thread's assignments at fire time and
+  apply them to the slot's next `spawnThread`: project placement and a
+  worktree reuse ride the spawn itself; the LRQ park runs through the LRQ
+  plugin's `pushOnto` right after the spawn (a park failure is recorded on
+  the spawn's result, never silent). Helpers with no following spawn are
+  recorded as leftovers, not silently dropped.
 - `moveSection` uses core thread sections (what Spools' section grouping reads);
   Spool membership moves are a later Spools-RPC integration.
 
