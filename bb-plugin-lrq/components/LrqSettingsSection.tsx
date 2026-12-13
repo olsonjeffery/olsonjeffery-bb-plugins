@@ -309,6 +309,9 @@ function LrqEditor({
               setDraft({ ...draft, outcomeIntervalMinutes: Math.max(1, Number(event.target.value) || 1) })
             }
           />
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            The Outcome also runs whenever a parked thread&apos;s turn ends — this is the interval floor on top of that.
+          </p>
         </div>
       </div>
 

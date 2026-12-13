@@ -5,8 +5,10 @@
 // narrowed to the LRQ's designated provider+model (and optionally a persona);
 // parked threads' new messages wait in their dispatch queue; and the LRQ's
 // attached Outcomes-plugin Outcome polls the top pool on its configured
-// interval, resolving each thread keep / done / failed through the `bb lrq`
-// CLI the Outcomes plugin calls as a side effect.
+// interval and again whenever a parked thread's turn ends (turn-end), so a
+// thread with no work left gets judged promptly instead of the queue looping
+// start nudges against it, resolving each thread keep / done / failed
+// through the `bb lrq` CLI the Outcomes plugin calls as a side effect.
 //
 // The queue order lives as thread plugin metadata (`lrq` under this plugin's
 // namespace) so the assignment travels with the thread; the scheduler is a
@@ -543,6 +545,64 @@ export default async function plugin(bb: BbPluginApi) {
   const writeRunState = async (lrqId: string, state: OutcomeRunState) =>
     jsonKv.set(`${OUTCOME_RUN_KEY}${lrqId}`, state);
 
+  async function runOutcomeAgainst(
+    lrq: Lrq,
+    entry: LrqEntry & { threadId: string },
+    cause: string,
+  ): Promise<void> {
+    const result = await callOutcomes(
+      "execute",
+      {
+        id: lrq.outcomeId,
+        threadId: entry.threadId,
+        cause,
+      },
+      outcomesExecuteOutput,
+    ).catch((failure: unknown) => {
+      if (failure instanceof Error && PLUGIN_ABSENT.test(failure.message)) return null;
+      bb.log.warn(
+        `lrq "${lrq.name}" outcome run failed: ${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+      return null;
+    });
+    if (result === null) return;
+    bb.log.info(
+      `lrq "${lrq.name}" outcome ran against ${entry.threadId} (${String((result as { run?: { status?: unknown } }).run?.status ?? "unknown")})`,
+    );
+  }
+
+  /**
+   * The turn-end run: a parked thread just stopped responding, so the LRQ
+   * judges it NOW instead of waiting for the interval sweep — this is what
+   * stops the queue from looping start nudges against a thread with no work
+   * left: the Outcome resolves it done/failed before the next sweep starts
+   * anything over it. Serial with the interval poll through `running`, and
+   * the timer is not reset — a turn-end is on top of the schedule, not a
+   * replacement for it.
+   */
+  async function pollOutcomeAtTurnEnd(lrq: Lrq, threadId: string): Promise<void> {
+    if (lrq.outcomeId === null) return;
+    const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
+    if (state.running) return;
+    const queue = await lrqQueue(lrq.id);
+    const index = queue.findIndex((candidate) => candidate.threadId === threadId);
+    if (index === -1 || index >= lrq.topPoolSize) return;
+    const entry = queue[index] as LrqEntry & { threadId: string };
+    const row = await parkedRow(threadId).catch(() => null);
+    if (row !== null && (row["resolution"] === "done" || row["resolution"] === "failed")) return;
+    state.running = true;
+    await writeRunState(lrq.id, state);
+    try {
+      await runOutcomeAgainst(lrq, entry, "lrq turn-end");
+    } finally {
+      state.running = false;
+      await writeRunState(lrq.id, state);
+      // The resolution may have changed: readers (the sidebar, the composer
+      // banner) and the dispatch hook's view must reconcile.
+      await refreshQueueState().catch(() => undefined);
+    }
+  }
+
   async function pollOutcome(lrq: Lrq): Promise<void> {
     if (lrq.outcomeId === null) return;
     const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
@@ -558,25 +618,7 @@ export default async function plugin(bb: BbPluginApi) {
     await writeRunState(lrq.id, state);
     try {
       for (const entry of queue) {
-        const result = await callOutcomes(
-          "execute",
-          {
-            id: lrq.outcomeId,
-            threadId: entry.threadId,
-            cause: "lrq top-pool poll",
-          },
-          outcomesExecuteOutput,
-        ).catch(async (cause: unknown) => {
-          if (cause instanceof Error && PLUGIN_ABSENT.test(cause.message)) return null;
-          bb.log.warn(
-            `lrq "${lrq.name}" outcome run failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
-          return null;
-        });
-        if (result === null) continue;
-        bb.log.info(
-          `lrq "${lrq.name}" outcome ran against ${entry.threadId} (${String((result as { run?: { status?: unknown } }).run?.status ?? "unknown")})`,
-        );
+        await runOutcomeAgainst(lrq, entry, "lrq top-pool poll");
       }
     } finally {
       state.running = false;
@@ -635,6 +677,9 @@ export default async function plugin(bb: BbPluginApi) {
       const lrq = await readLrq(row["lrqId"]).catch(() => null);
       if (lrq === null) return;
       await scheduleStart(lrq).catch(() => undefined);
+      // Turn end: judge the thread now (in addition to the interval poll), so
+      // a thread with no work left is resolved instead of loop-nudged.
+      await pollOutcomeAtTurnEnd(lrq, thread.id).catch(() => undefined);
     })().catch(() => undefined);
   });
   bb.events.on("thread.failed", ({ thread }) => {

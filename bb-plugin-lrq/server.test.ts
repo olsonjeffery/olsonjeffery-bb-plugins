@@ -26,6 +26,7 @@ function makeHost(threads: FakeThread[] = []) {
   const store = new Map<string, FakeThread>(threads.map((thread) => [thread.id, thread]));
   const queued = new Map<string, Array<Record<string, unknown>>>();
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
+  const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "lrq",
     sdk: {
@@ -96,11 +97,12 @@ function makeHost(threads: FakeThread[] = []) {
         }),
       },
       plugins: {
-        callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) => {
+        callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input?: unknown }) => {
           if (pluginId === "outcomes" && method === "runnableOutcomes") {
             return { outcomes: [{ id: "oc_1", name: "Judge", icon: "Target" }] };
           }
           if (pluginId === "outcomes" && method === "execute") {
+            outcomeRuns.push((input ?? {}) as { id?: string; threadId?: string; cause?: string });
             return { run: { id: "run_1", status: "success", slotLabel: "done" } };
           }
           if (pluginId === "personas" && method === "listPersonas") {
@@ -111,7 +113,7 @@ function makeHost(threads: FakeThread[] = []) {
       },
     },
   });
-  return { bb, harness, store, queued, sent };
+  return { bb, harness, store, queued, sent, outcomeRuns };
 }
 
 async function load() {
@@ -401,5 +403,52 @@ describe("the LRQ server", () => {
         (signal) => signal.channel === "lrq-changed",
       ),
     ).toBe(true);
+  });
+
+  // — Turn-end outcome run: the LRQ judges a parked thread the moment its
+  // turn ends, on top of the interval poll — so the queue never loops start
+  // nudges against a thread with no work left. —
+
+  it("a top-pool thread going idle runs the LRQ's Outcome at turn end", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    host.outcomeRuns.length = 0; // drop the poll the park may have kicked
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(
+      host.outcomeRuns.some(
+        (run) => run.threadId === "th_a" && run.cause === "lrq turn-end" && run.id === "oc_1",
+      ),
+    ).toBe(true);
+  });
+
+  it("a queued (non-top-pool) thread going idle does not trigger the turn-end run", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_b" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(host.outcomeRuns).toHaveLength(0);
+  });
+
+  it("an LRQ without an Outcome does not run anything at turn end", async () => {
+    await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: "", threadId: "th_a" }).catch(() => undefined);
+    const lrq = (await rpc(host, "listLrqs", null)).lrqs[0]!;
+    await rpc(host, "pushOnto", { lrqId: lrq.lrq.id, threadId: "th_a" });
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(host.outcomeRuns).toHaveLength(0);
   });
 });

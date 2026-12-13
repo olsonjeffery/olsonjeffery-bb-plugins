@@ -62,7 +62,17 @@ When the LRQ carries an Outcome, every `outcomeIntervalMinutes` the plugin
 runs that Outcome (through the Outcomes plugin's `execute` RPC, cause
 `"lrq top-pool poll"`) against each **top-pool** thread, serially. If the
 decision model is already running FOR THIS LRQ, the poll waits — the timer
-resets and the next sweep picks it up. The Outcome's own configuration decides
+resets and the next sweep picks it up.
+
+The Outcome also runs **at turn end**: when a parked top-pool thread's turn
+ends (`thread.idle`), the plugin runs it against that thread immediately
+(cause `"lrq turn-end"`), on top of the interval — the timer is not reset.
+This is what stops the queue from looping start nudges against a thread with
+no work left: the thread is resolved done/failed before the next sweep would
+nudge it again. Already-resolved threads are skipped; the run stays serial
+with the interval poll.
+
+The Outcome's own configuration decides
 the resolution per thread; wire it with side effects that call:
 
 ```sh

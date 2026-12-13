@@ -18,7 +18,9 @@ bb plugin install git:https://github.com/olsonjeffery/olsonjeffery-bb-plugins.gi
 
 Settings → Installed plugins → **Linear Resource Queue** is the whole UI —
 there is no sidebar. Each LRQ card carries its name, color, top-pool size,
-provider + model resource, optional persona, the Outcome + poll interval, and
+provider + model resource, optional persona, the Outcome + poll interval (the
+Outcome also runs at turn end, so a thread with no work left is resolved
+promptly instead of loop-nudged), and
 the live FIFO queue with move-to-top / shift-out per row.
 
 ## Use
