@@ -26,6 +26,7 @@ vi.spyOn(pluginSdk, "useSdk").mockImplementation(
 );
 function pinSdk(lrqAvailable: boolean): void {
   pinnedSdk = sdkFakes(lrqAvailable);
+  stubLrqQuery(lrqAvailable);
 }
 
 const app = await loadPluginApp(() => import("../../app"));
@@ -73,7 +74,6 @@ function sdkFakes(lrqAvailable: boolean) {
     plugins: {
       list: async () => {
         listPluginsCalls += 1;
-        console.log(`DBG list#${listPluginsCalls} for=${lrqAvailable}`);
         return {
           plugins: lrqAvailable
           ? [
@@ -87,54 +87,67 @@ function sdkFakes(lrqAvailable: boolean) {
           : [],
         };
       },
-      callRpc: async (args: { pluginId: string; method: string }) => {
-        if (args.pluginId !== "lrq" || args.method !== "listLrqs") {
-          throw new Error(`unexpected ${args.pluginId}/${args.method}`);
-        }
-        // The real plugin serves the roster AND the queues in one read.
-        return {
-          lrqs: [
-            {
-              lrq: {
-                id: lrq.id,
-                name: lrq.name,
-                color: lrq.color,
-                topPoolSize: lrq.topPoolSize,
-                resource: {
-                  providerId: "pi",
-                  model: "local-ollama/qwen4-35b-a3b",
-                },
-                personaId: null,
-                outcomeId: null,
-                outcomeIntervalMinutes: 0,
-                createdAt: 0,
-                updatedAt: 0,
-              },
-              queued: [
-                {
-                  threadId: "thr_top",
-                  title: "Top",
-                  lrqId: lrq.id,
-                  position: 0,
-                  queuedAt: 0,
-                  resolution: null,
-                },
-                {
-                  threadId: "thr_queued",
-                  title: "Queued",
-                  lrqId: lrq.id,
-                  position: 1,
-                  queuedAt: 1,
-                  resolution: null,
-                },
-              ],
-              outcome: null,
-            },
-          ],
-        };
-      },
     },
   };
+}
+
+// The queue read runs through the typed rpc-query hook (the proven
+// cross-plugin read); stub it with the plugin's real listLrqs payload.
+const listLrqsPayload = {
+  lrqs: [
+    {
+      lrq: {
+        id: lrq.id,
+        name: lrq.name,
+        color: lrq.color,
+        topPoolSize: lrq.topPoolSize,
+        resource: {
+          providerId: "pi",
+          model: "local-ollama/qwen4-35b-a3b",
+        },
+        personaId: null,
+        outcomeId: null,
+        outcomeIntervalMinutes: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      queued: [
+        {
+          threadId: "thr_top",
+          title: "Top",
+          lrqId: lrq.id,
+          position: 0,
+          queuedAt: 0,
+          resolution: null,
+        },
+        {
+          threadId: "thr_queued",
+          title: "Queued",
+          lrqId: lrq.id,
+          position: 1,
+          queuedAt: 1,
+          resolution: null,
+        },
+      ],
+      outcome: null,
+    },
+  ],
+};
+
+let useRpcQuerySpy: ReturnType<typeof vi.spyOn> | null = null;
+function stubLrqQuery(lrqAvailable: boolean): void {
+  useRpcQuerySpy?.mockRestore();
+  useRpcQuerySpy = vi.spyOn(pluginSdk, "experimental_useRpcQuery").mockImplementation(
+    ((options: { enabled?: boolean }) => {
+      return {
+        data: options.enabled === true ? listLrqsPayload : undefined,
+        error: null,
+        isLoading: false,
+        isFetching: false,
+        refetch: async () => undefined,
+      };
+    }) as never,
+  );
 }
 
 function render(
@@ -194,13 +207,16 @@ describe("Group By LRQ", () => {
     localStorage.clear();
 
     // Absent: the plugin registry does not list the LRQ, so the grouping
-    // widget never offers the mode in the list that renders. (The probe
-    // runs once per rendered list; its verdict withdraws the widget.)
+    // widget never offers the mode in the list that renders.
     pinSdk(false);
     listPluginsCalls = 0;
     const absent = render(false);
-    // The availability verdict settles through the probe; the widget's gate
-    // reads exactly that verdict.
+    await waitFor(() =>
+      expect(
+        absent.container.querySelector('[data-sidebar-thread-id="thr_free"]'),
+      ).not.toBeNull(),
+    );
+    expect(listPluginsCalls).toBeGreaterThanOrEqual(1);
     await waitFor(() =>
       expect(
         absent.container.querySelector('[aria-label="Group by LRQ"]'),
@@ -211,6 +227,7 @@ describe("Group By LRQ", () => {
   });
 
   it("buckets parked threads in queue order with the Non-LRQ bucket last", async () => {
+    pinSdk(true);
     const slot = render(true);
     const button = await screen.findByRole("button", { name: "Group by LRQ" });
     fireEvent.click(button);
@@ -268,6 +285,7 @@ describe("Group By LRQ", () => {
   });
 
   it("folds like a section: the caption collapses and expands the bucket", async () => {
+    pinSdk(true);
     const slot = render(true);
     const button = await screen.findByRole("button", { name: "Group by LRQ" });
     fireEvent.click(button);

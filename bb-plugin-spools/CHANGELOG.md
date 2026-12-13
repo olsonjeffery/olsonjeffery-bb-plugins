@@ -4,6 +4,19 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.1 — 2026-12-13
+
+### Fixed
+- **Group By LRQ showed every parked thread as Non-LRQ.** The queue read ran
+  through the plugin-scoped `plugins.callRpc` route, which proved unreliable
+  from the app; its failure degraded silently to zero buckets, so parked
+  threads fell into the Non-LRQ bucket even while the LRQ plugin's own badge
+  showed the assignment. The read now runs through the typed rpc-query hook
+  (`listLrqs` over the LRQ plugin's contract — the same cross-plugin read the
+  PR badges use), and the widget's availability gate was tightened to the
+  settled verdict (`available === true`), so a probe that settles on
+  "unavailable" withdraws the mode instead of leaving it on.
+
 ## 0.17.0 — 2026-12-13
 
 ### Added

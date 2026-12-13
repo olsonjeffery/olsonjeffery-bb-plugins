@@ -478,19 +478,17 @@ export function SpoolerThreadList({
   const sdk = useSdk();
 
   // The LRQ integration (bb-plugin-lrq): availability is the installed
-  // plugin row itself, the queue state is one batch status read over the
-  // live thread set, and every write publishes the plugin's "lrq-changed"
+  // plugin row itself, the queue state is one typed listLrqs read through
+  // the rpc-query hook, and every write publishes the plugin's "lrq-changed"
   // channel — which refreshes the read and reconnect reconciles.
   const lrqAvailability = useLrqAvailability(
     sdk as unknown as LrqSdkClient | null,
   );
-  const lrq = useLrqQueueState(
-    sdk as unknown as LrqSdkClient | null,
-    threads,
-    lrqAvailability,
-    grouping,
-  );
-  const lrqAvailable = lrqAvailability !== null;
+  const lrq = useLrqQueueState(lrqAvailability, grouping);
+  // The widget's gate is the verdict itself: null (still probing) and false
+  // (absent/disabled/unhealthy) both hide the mode — only a settled
+  // "available" offers it.
+  const lrqAvailable = lrqAvailability === true;
   const navigate = useBbNavigate();
   const runtimePluginId = experimental_usePluginId();
 
