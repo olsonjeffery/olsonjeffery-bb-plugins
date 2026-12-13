@@ -8,6 +8,14 @@ import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { Label } from "@/components/ui/label.js";
 import { NativeSelect } from "@/components/ui/native-select.js";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog.js";
 import { Textarea } from "@/components/ui/textarea.js";
 import { PRE_ACTION_LABELS, TRIGGER_LABELS, type PreActionKind, type SideEffect } from "@/outcomes.js";
 import type { OutcomesRpc } from "@/components/use-outcomes.js";
@@ -39,6 +47,7 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedEntry = entries.find((entry) => entry.uniqueName === draft.dmqlEntry) ?? null;
 
@@ -65,9 +74,7 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
 
   async function remove() {
     if (stored === null) return;
-    if (!window.confirm(`Delete "${draft.name === "" ? "this Outcome" : draft.name}"? This cannot be undone.`)) {
-      return;
-    }
+    setDeleteOpen(false);
     setDeleting(true);
     setError(null);
     try {
@@ -97,7 +104,7 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
               size="sm"
               className="text-destructive hover:text-destructive"
               disabled={deleting}
-              onClick={() => void remove()}
+              onClick={() => setDeleteOpen(true)}
             >
               {deleting ? "Deleting…" : "Delete"}
             </Button>
@@ -108,6 +115,34 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
         </div>
       </div>
       {error !== null && <p className="px-4 pt-3 text-sm text-destructive">{error}</p>}
+      {/* Deleting is irreversible, so it always goes through this in-app
+          confirmation — window.confirm does not run inside the bb app. */}
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Delete {draft.name === "" ? "this Outcome" : `"${draft.name}"`}? This cannot be undone.
+            </DialogTitle>
+            <DialogDescription>
+              The Outcome is removed from the library. Threads that had it
+              attached stop watching its triggers; recorded runs stay.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={deleting}
+              onClick={() => void remove()}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4 text-sm">
         {/* Definition */}
         <section className="space-y-2">

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-outcomes",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
@@ -16,6 +16,7 @@
     "app": "./app.tsx"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "^1.3.4",
     "@radix-ui/react-slot": "^1.2.3",
     "zod": "^4.6.5"
   },

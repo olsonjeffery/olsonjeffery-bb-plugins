@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.5 — 2026-12-13
+
+- **Fix: the editor's Delete button did nothing.** Its confirmation went
+  through `window.confirm`, which bb's app never runs, so the dialog never
+  appeared and the delete never fired. The confirmation is now an in-app
+  Radix dialog (vendored `components/ui/dialog.tsx`, matching the other
+  plugins' shadcn-derived pattern): the Delete button opens it, and its
+  destructive Delete performs the `deleteOutcome` RPC. Typecheck and tests
+  pass; `@radix-ui/react-dialog` joins the dependencies.
+
 ## 0.4.4 — 2026-12-13
 
 - **SDK update**: `@get-bb/plugin-sdk` 0.6.216 → 0.6.255 (the version this
