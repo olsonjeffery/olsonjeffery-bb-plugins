@@ -4,6 +4,15 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.6 — 2026-12-13
+
+### Fixed
+- **The Group By LRQ mode button wore the Spool glyph.** 0.17.5 swapped the
+  bucket headers to the queue-bucket glyph but missed the grouping widget's
+  own toggle, whose `Spool` icon made the LRQ mode read as a Spool in the
+  toolbar. The button now wears the same queue-bucket glyph as the buckets
+  it opens; the guard test also asserts the button itself.
+
 ## 0.17.5 — 2026-12-13
 
 ### Changed

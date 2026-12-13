@@ -54,9 +54,10 @@ A thread list you can read at a glance, for BB.
   guides. Section identity is icon-only (per-section icons; one Section
   Settings modal with auto-save for name and icon), and the whole stylesheet
   paints with bb's own tokens — no literal colours anywhere.
-- **Group By LRQ** (when bb-plugin-lrq is installed): the sidebar lists every
-  parked thread in its Linear Resource Queue's own bucket — name, a
-  queue-bucket glyph carrying the LRQ's color, and resource in a collapsible
+- **Group By LRQ** (when bb-plugin-lrq is installed; its mode button wears
+  the queue-bucket glyph): the sidebar lists every parked thread in its
+  Linear Resource Queue's own bucket — name, a queue-bucket glyph carrying
+  the LRQ's color, and resource in a collapsible
   header, rows in queue order with the top pool
   tinted as the queue's working set — and a Non-LRQ Threads bucket at the
   bottom. Spools reads the queue (`listLrqs`, the `lrq-changed` channel); the

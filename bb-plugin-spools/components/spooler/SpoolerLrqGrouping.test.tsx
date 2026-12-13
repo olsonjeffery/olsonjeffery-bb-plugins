@@ -233,14 +233,19 @@ describe("Group By LRQ", () => {
 
 
   it("offers the mode only while the LRQ plugin is live", async () => {
-    // Live: the widget appears (the probe settles on "available").
+    // Live: the widget appears (the probe settles on "available"), and the
+    // mode button wears the queue-bucket glyph — not the spool stack.
     pinSdk(true);
     const live = render(true);
-    await waitFor(() =>
-      expect(
-        live.container.querySelector('[aria-label="Group by LRQ"]'),
-      ).not.toBeNull(),
-    );
+    const lrqButton = await waitFor(() => {
+      const found = live.container.querySelector(
+        '[aria-label="Group by LRQ"]',
+      );
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(lrqButton.querySelector('[data-icon="Bucket"]')).not.toBeNull();
+    expect(lrqButton.querySelector('[data-icon="Spool"]')).toBeNull();
     cleanup();
     localStorage.clear();
 

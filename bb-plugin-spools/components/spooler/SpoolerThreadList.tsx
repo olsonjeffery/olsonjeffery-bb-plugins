@@ -2215,7 +2215,9 @@ export function SpoolerThreadList({
           )}
           onClick={() => selectGrouping("lrq")}
         >
-          <Icon name="Spool" aria-hidden="true" />
+          {/* The mode's glyph is the queue bucket — the same identity the
+              bucket headers wear — never the spool stack. */}
+          <Icon name="Bucket" aria-hidden="true" />
         </button>
       ) : null}
     </>
