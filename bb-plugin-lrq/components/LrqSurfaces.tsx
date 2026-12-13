@@ -164,8 +164,7 @@ export function LrqBanner({ threadId }: { threadId: string }) {
         {(status.lrqName ?? "?").slice(0, 1).toUpperCase()}
       </span>
       <span className="min-w-0 flex-1 truncate">
-        In the Linear Resource Queue{" "}
-        <span className="font-medium">{status.lrqName ?? status.lrqId}</span>
+        In LRQ: <span className="font-medium">{status.lrqName ?? status.lrqId}</span>
         {status.position === "top-pool" && (
           <span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
             top pool — running

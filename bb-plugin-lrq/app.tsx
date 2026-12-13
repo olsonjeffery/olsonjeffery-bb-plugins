@@ -139,7 +139,7 @@ function LrqComposerAction({
                 ? `New threads park into the Linear Resource Queue "${current.name}" after you send`
                 : "Choose the Linear Resource Queue a new thread parks into after you send"
               : current !== undefined
-                ? `In the Linear Resource Queue "${current.name}"`
+                ? `In LRQ: ${current.name}`
                 : "Push this thread into a Linear Resource Queue"
           }
           className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-transparent px-2 text-xs font-medium hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-state-active data-[state=open]:text-foreground"
@@ -251,7 +251,7 @@ export default definePluginApp((app) => {
         <span
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium"
           style={{ backgroundColor: `${assignment.color}26`, color: assignment.color }}
-          title={`Parked in the Linear Resource Queue "${assignment.name}"`}
+          title={`Parked in LRQ: "${assignment.name}"`}
         >
           <span className="h-2 w-2 rounded-full" style={{ backgroundColor: assignment.color }} />
           {assignment.name}
