@@ -11,6 +11,8 @@ import {
   normalizeLrq,
   queuePositionOf,
   readableTextOn,
+  shouldSuppressStart,
+  NUDGE_SUPPRESS_MS,
   type Lrq,
 } from "./lrq.js";
 
@@ -143,6 +145,68 @@ describe("nextToStart", () => {
       { threadId: "b", running: false, queued: 1 },
     ]);
     expect(next.threadId).toBeNull();
+  });
+
+  it("never nudges a resolved (done/failed) top-pool thread", () => {
+    const next = nextToStart(definition, [
+      { threadId: "a", running: false, queued: 0, resolved: true },
+      { threadId: "b", running: false, queued: 0 },
+    ]);
+    expect(next.threadId).toBe("b");
+    const all = nextToStart(definition, [
+      { threadId: "a", running: false, queued: 0, resolved: true },
+    ]);
+    expect(all.threadId).toBeNull();
+  });
+});
+
+describe("shouldSuppressStart", () => {
+  it("holds off when an Outcome run is in flight for an outcome-carrying LRQ", () => {
+    const gate = shouldSuppressStart({
+      hasOutcome: true,
+      outcomeRunInFlight: true,
+      lastNudgedAt: null,
+      now: 1_000,
+    });
+    expect(gate.suppress).toBe(true);
+    expect(gate.reason).toContain("Outcome");
+  });
+
+  it("nudges when nothing is in flight and there is no recent nudge", () => {
+    const gate = shouldSuppressStart({
+      hasOutcome: true,
+      outcomeRunInFlight: false,
+      lastNudgedAt: null,
+      now: 1_000,
+    });
+    expect(gate.suppress).toBe(false);
+  });
+
+  it("suppresses a repeat inside the window, then lets it through", () => {
+    const gate = shouldSuppressStart({
+      hasOutcome: true,
+      outcomeRunInFlight: false,
+      lastNudgedAt: 1_000,
+      now: 1_000 + NUDGE_SUPPRESS_MS - 1,
+    });
+    expect(gate.suppress).toBe(true);
+    const after = shouldSuppressStart({
+      hasOutcome: true,
+      outcomeRunInFlight: false,
+      lastNudgedAt: 1_000,
+      now: 1_000 + NUDGE_SUPPRESS_MS,
+    });
+    expect(after.suppress).toBe(false);
+  });
+
+  it("an LRQ without an Outcome is never held by run state", () => {
+    const gate = shouldSuppressStart({
+      hasOutcome: false,
+      outcomeRunInFlight: true,
+      lastNudgedAt: null,
+      now: 1_000,
+    });
+    expect(gate.suppress).toBe(false);
   });
 });
 

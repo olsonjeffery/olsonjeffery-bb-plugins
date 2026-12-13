@@ -27,6 +27,13 @@ function makeHost(threads: FakeThread[] = []) {
   const queued = new Map<string, Array<Record<string, unknown>>>();
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
   const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
+  /** When armed, the outcomes `execute` RPC blocks until released. */
+  let outcomeGateArmed = false;
+  let releaseOutcomeGate: (() => void) | null = null;
+  const waitForOutcomeGate = () =>
+    new Promise<void>((resolve) => {
+      releaseOutcomeGate = resolve;
+    });
   const { bb, harness } = createFakePluginHost({
     pluginId: "lrq",
     sdk: {
@@ -103,6 +110,7 @@ function makeHost(threads: FakeThread[] = []) {
           }
           if (pluginId === "outcomes" && method === "execute") {
             outcomeRuns.push((input ?? {}) as { id?: string; threadId?: string; cause?: string });
+            if (outcomeGateArmed) await waitForOutcomeGate();
             return { run: { id: "run_1", status: "success", slotLabel: "done" } };
           }
           if (pluginId === "personas" && method === "listPersonas") {
@@ -113,8 +121,28 @@ function makeHost(threads: FakeThread[] = []) {
       },
     },
   });
-  return { bb, harness, store, queued, sent, outcomeRuns };
+  return {
+    bb,
+    harness,
+    store,
+    queued,
+    sent,
+    outcomeRuns,
+    setOutcomeGate: (armed: boolean) => {
+      outcomeGateArmed = armed;
+      if (!armed) {
+        releaseOutcomeGate?.();
+        releaseOutcomeGate = null;
+      }
+    },
+  };
 }
+
+/**
+ * Let every pending microtask/timeout flush, so fire-and-forget server
+ * work (the park's `void scheduleStart(...)`) lands before assertions.
+ */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 async function load() {
   const host = makeHost([
@@ -316,6 +344,7 @@ describe("the LRQ server", () => {
   it("the start nudge carries the LRQ's model", async () => {
     const lrq = await saveLrq(host);
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle(); // the park's start nudge runs behind a floating promise
     const nudge = host.sent.find((send) => send.threadId === "th_a");
     expect(nudge).toBeDefined();
     expect(nudge?.model).toBe("gpt-5");
@@ -478,5 +507,59 @@ describe("the LRQ server", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(host.outcomeRuns).toHaveLength(0);
+  });
+
+  // — The churn guard: the queue never restarts a thread over an Outcome
+  // run it started itself, and never repeats a nudge whose turn or
+  // resolution has not landed yet. —
+
+  it("never nudges a top-pool thread the outcome just marked done", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle(); // the park's async start nudge lands first
+    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "done"]);
+    host.sent.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
+  });
+
+  it("holds the start nudge while an Outcome run is in flight", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "keep"]);
+    host.sent.length = 0;
+
+    // A blocked interval poll: the LRQ's run state flips to running.
+    host.setOutcomeGate(true);
+    const poll = host.harness.behavior.runSchedule("lrq-sweep");
+    await settle();
+
+    // Mid-poll: idle and nothing queued, but the run is in flight — no nudge.
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
+
+    // The run lands: the scheduler re-asks right after it ends, and the
+    // suppression window has not expired, so the nudge stays held.
+    host.setOutcomeGate(false);
+    await poll;
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
+    host.setOutcomeGate(false);
+  });
+
+  it("does not repeat the same start nudge twice", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
+    // The thread stays idle (no queued rows, no active turn): sweeps re-ask
+    // the scheduler, but the suppression window holds the repeat nudge.
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
   });
 });

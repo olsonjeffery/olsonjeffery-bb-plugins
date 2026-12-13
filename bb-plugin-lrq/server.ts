@@ -28,6 +28,7 @@ import {
   LRQ_METADATA_KEY,
   nextToStart,
   normalizeLrq,
+  shouldSuppressStart,
   type Lrq,
   type LrqEntry,
   type LrqInput,
@@ -343,6 +344,10 @@ export default async function plugin(bb: BbPluginApi) {
     bb.log.info(`unparked ${threadId}`);
     parkedCache.delete(threadId);
     queuedCounts.delete(threadId);
+    // Any start nudge against this thread is moot once it leaves the queue.
+    for (const key of [...nudgedAt.keys()]) {
+      if (key.endsWith(`:${threadId}`)) nudgedAt.delete(key);
+    }
     await refreshQueueState();
     return true;
   }
@@ -528,11 +533,35 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- The scheduler: start the top of each queue ---------------------------
 
+  // When the LRQ last sent a start nudge to each thread, keyed `${lrqId}:${threadId}`.
+  // The start gate reads it: a nudge whose turn has not gone active yet (or
+  // whose outcome has not landed yet) must not be repeated, or the queue
+  // restarts the thread over the very Outcome run trying to stop it.
+  const nudgedAt = new Map<string, number>();
+  const nudgeKey = (lrqId: string, threadId: string) => `${lrqId}:${threadId}`;
+
+  /**
+   * Whether an Outcome run is in flight for this LRQ (interval poll or
+   * turn-end). A run's side effects — stop, steer, resolution — land while
+   * it runs, so the start gate holds off nudges over it.
+   */
+  async function outcomeRunInFlight(lrqId: string): Promise<boolean> {
+    const state = await readRunState(lrqId).catch(() => null);
+    return state?.running === true;
+  }
+
   async function scheduleStart(lrq: Lrq): Promise<void> {
     const queue = await lrqQueue(lrq.id);
-    const ordered: Array<{ threadId: string; running: boolean; queued: number }> = [];
+    const runInFlight = await outcomeRunInFlight(lrq.id);
+    const ordered: Array<{
+      threadId: string;
+      running: boolean;
+      queued: number;
+      resolved: boolean;
+    }> = [];
     for (const entry of queue) {
       let running = runningIds.has(entry.threadId);
+      let resolved = false;
       try {
         const thread = await bb.sdk.threads.get({ threadId: entry.threadId });
         if (thread.status === "active" || thread.status === "starting" || thread.status === "pending") {
@@ -541,14 +570,33 @@ export default async function plugin(bb: BbPluginApi) {
       } catch {
         // A vanished thread counts as neither: the sweep drops its entry.
       }
+      const row = await parkedRow(entry.threadId).catch(() => null);
+      resolved = row !== null && (row["resolution"] === "done" || row["resolution"] === "failed");
       ordered.push({
         threadId: entry.threadId,
         running,
         queued: queuedCounts.get(entry.threadId) ?? 0,
+        resolved,
       });
     }
     const next = nextToStart(lrq, ordered);
     if (next.threadId === null) return;
+    // The churn guard: never nudge over an in-flight Outcome run for this
+    // LRQ (its side effects may be stopping or shifting the thread, or
+    // resolving it any second), and never repeat a nudge whose turn or
+    // resolution has not landed yet. The sweep and the idle events re-ask
+    // once the run ends or the suppression window passes, so a nudge that
+    // silently failed still recovers.
+    const gate = shouldSuppressStart({
+      hasOutcome: lrq.outcomeId !== null,
+      outcomeRunInFlight: runInFlight,
+      lastNudgedAt: nudgedAt.get(nudgeKey(lrq.id, next.threadId)) ?? null,
+      now: Date.now(),
+    });
+    if (gate.suppress) {
+      bb.log.debug(`start nudge for ${next.threadId} held: ${gate.reason}`);
+      return;
+    }
     bb.log.info(`starting queued thread ${next.threadId} (top of lrq "${lrq.name}")`);
     // The roster moved: the thread leaves the parked state as it starts, so
     // every reader (the Group By LRQ sidebar, the composer badge) must
@@ -562,6 +610,11 @@ export default async function plugin(bb: BbPluginApi) {
     // admission hook lets them through.
     const parked = queue.find((entry) => entry.threadId === next.threadId);
     const resource = parked?.resource ?? lrq.resource;
+    // Record the nudge up front: the suppression window covers the gap
+    // between send and the thread going active (or its queued rows
+    // dispatching), so a sweep landing inside that gap does not repeat the
+    // nudge — even if this send call itself never resolves.
+    nudgedAt.set(nudgeKey(lrq.id, next.threadId), Date.now());
     try {
       await bb.sdk.threads.send({
         threadId: next.threadId,
@@ -648,6 +701,11 @@ export default async function plugin(bb: BbPluginApi) {
       // The resolution may have changed: readers (the sidebar, the composer
       // banner) and the dispatch hook's view must reconcile.
       await refreshQueueState().catch(() => undefined);
+      // The run just ended — its resolution, shift, or keep verdict is on
+      // the threads now. Re-ask the scheduler: a `keep` verdict whose
+      // thread went idle gets its nudge back (the suppression window may
+      // still hold it), while done/failed/shifted threads stay quiet.
+      await scheduleStart(lrq).catch(() => undefined);
     }
   }
 
@@ -683,6 +741,7 @@ export default async function plugin(bb: BbPluginApi) {
           await bb.sdk.threads.get({ threadId: entry.threadId });
         } catch {
           await writeEntry(entry.threadId, null).catch(() => undefined);
+          nudgedAt.delete(nudgeKey(lrq.id, entry.threadId));
         }
       }
       await resequence(lrq).catch((cause) => bb.log.debug(`resequence failed: ${String(cause)}`));

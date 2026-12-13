@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 — 2026-12-13
+
+- **The churn guard**: the queue no longer restarts threads over its own
+  Outcome runs. The start-nudge gate holds the "[LRQ] … continue the queued
+  work" steer while an Outcome run is in flight for the LRQ (interval poll
+  or turn-end — its side effects may be stopping, shifting, or resolving
+  threads), never repeats a nudge whose turn or resolution has not landed
+  yet (a three-minute suppression window per thread), and never nudges a
+  done/failed-resolved thread. The scheduler re-asks the moment a run ends,
+  so a `keep` verdict whose thread went idle gets its nudge back, and a
+  nudge that silently failed recovers once the window passes.
+
 ## 0.3.0 — 2026-12-13
 
 - **One thread-facing LRQ badge**: retired the context-segment banner above a

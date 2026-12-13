@@ -213,14 +213,59 @@ export function queuePositionOf(input: QueueStatusInput): QueuePosition {
  */
 export function nextToStart(
   lrq: Lrq,
-  ordered: readonly { threadId: string; running: boolean; queued: number }[],
+  ordered: readonly (
+    | { threadId: string; running: boolean; queued: number }
+    | { threadId: string; running: boolean; queued: number; resolved: boolean }
+  )[],
 ): { threadId: string | null; reason: string } {
   const top = ordered.slice(0, lrq.topPoolSize);
   if (top.length === 0) return { threadId: null, reason: "the queue is empty" };
   for (const entry of top) {
+    if ("resolved" in entry && entry.resolved) continue;
     if (!entry.running && entry.queued === 0) return { threadId: entry.threadId, reason: "ready to start" };
   }
   return { threadId: null, reason: "every top-pool thread is already working or queued" };
+}
+
+/**
+ * How long a start nudge stays suppressed for a thread the LRQ just nudged.
+ * The suppression covers the gap between the nudge's send and the thread
+ * actually going active; once active, the scheduler's running check (and the
+ * dispatch hook's hold) take over — so a nudge that never starts (a failed
+ * turn, a provider error) recovers after this window instead of being muted
+ * for good.
+ */
+export const NUDGE_SUPPRESS_MS = 3 * 60_000;
+
+/**
+ * Whether the LRQ must hold off its start nudge against a top-pool thread:
+ * either the thread itself is being judged by an in-flight Outcome run (the
+ * decision model may be steering it, holding its messages, or resolving it
+ * any second), or the queue just nudged it and the outcome of that nudge
+ * (active turn, queued row, or resolution) has not landed yet. Nudging over
+ * a run the LRQ itself started is the churn that restarts threads the
+ * queue's own Outcome is trying to stop, shift, or resolve.
+ */
+export function shouldSuppressStart(
+  input: {
+    /** The LRQ has an Outcome attached whose runs resolve/steer threads. */
+    hasOutcome: boolean;
+    /** An Outcome run for this LRQ is in flight (interval poll or turn end). */
+    outcomeRunInFlight: boolean;
+    /** When the LRQ last sent a start nudge to this thread, if ever. */
+    lastNudgedAt: number | null;
+    /** Now, epoch ms. */
+    now: number;
+  },
+): { suppress: boolean; reason: string } {
+  if (input.hasOutcome && input.outcomeRunInFlight) {
+    return { suppress: true, reason: "the LRQ's Outcome is running against this queue" };
+  }
+  const nudgedAt = input.lastNudgedAt;
+  if (nudgedAt !== null && input.now - nudgedAt < NUDGE_SUPPRESS_MS) {
+    return { suppress: true, reason: "the queue already nudged this thread" };
+  }
+  return { suppress: false, reason: "" };
 }
 
 /** A color that contrasts on both light and dark backgrounds. */

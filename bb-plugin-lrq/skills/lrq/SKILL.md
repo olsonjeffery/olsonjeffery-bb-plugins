@@ -50,7 +50,13 @@ carries the CRUD-able LRQ list. Each LRQ has:
   thread's turn.
 - **Top-pool promotion** is real time: when a running top-pool thread ends,
   the next queued thread starts within the sweep (about a minute) or the idle
-  event, with a "[LRQ] … continue the queued work" steer.
+  event, with a "[LRQ] … continue the queued work" steer. The queue does not
+  spam that steer: while its Outcome is running for the LRQ (the poll or a
+  turn-end run — its side effects may be stopping, shifting, or resolving
+  threads) the nudge holds, a nudge whose turn has not gone active yet is not
+  repeated, and done/failed-resolved threads are never nudged. A nudge whose
+  outcome never lands (a failed turn) recovers once a three-minute
+  suppression window passes.
 - **Shift out** (the dropdown, `bb lrq shift`) unparks
   the thread, halts it, and restores ordinary dispatch. bb cannot rewrite a
   thread's provider from a plugin; the server log names the provider to
@@ -70,7 +76,10 @@ ends (`thread.idle`), the plugin runs it against that thread immediately
 This is what stops the queue from looping start nudges against a thread with
 no work left: the thread is resolved done/failed before the next sweep would
 nudge it again. Already-resolved threads are skipped; the run stays serial
-with the interval poll.
+with the interval poll. While a run is in flight the scheduler holds its
+start nudges for that LRQ, and it re-asks right after the run ends: a
+`keep` verdict whose thread went idle gets its nudge back, while
+done/failed/shifted threads stay quiet.
 
 The Outcome's own configuration decides
 the resolution per thread; wire it with side effects that call:
