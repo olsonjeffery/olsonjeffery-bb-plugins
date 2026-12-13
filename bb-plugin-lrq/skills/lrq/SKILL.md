@@ -101,6 +101,13 @@ bb lrq next <lrqId>                                  # the next candidate
   parked thread — the LRQ chip, top-pool/queued/resolved state, and a
   Shift-out toggle.
 - **Sidebar row badge**: every parked thread wears its LRQ's color chip.
+- **Live-reload contract**: every server-side state change publishes the
+  `lrq-changed` realtime channel (park, shift, move, delete, roster save,
+  every sweep pass, every thread going idle), and Spools' Group By LRQ view
+  re-reads on that channel, on reconnect, on any thread-list change, and on
+  a 15-second floor while the view shows. Any new write path that changes
+  queue or roster state MUST call `announce()` or readers go stale until the
+  next poll.
 
 ## Operating constraints
 
