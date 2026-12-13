@@ -49,20 +49,17 @@ downstream plugins through the `pluginRpc` seam.
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor, and the
   runs ledger — every run records its inputs, the answer, the routing, the
   winning slot, and each side effect's result.
-- **"Attach Outcome to this Thread"** — surfaced independently of the
-  sidebar's thread list (Spools replaces that list): the thread composer's
-  **"+" menu** row, a **per-message timeline action** on any message, a
-  **header button** in the open thread chat, and the **⋯ menu dropdown** on
-  the surfaces that draw bb's thread actions menu. Attaching arms the
+- **"Attach Outcome to this Thread"** — shown in one place only: the
+  **⋯ actions menu** at the top of the thread chat (and the same entry in
+  the thread row menus). Its choice list is every enabled Outcome; picking
+  one opens the run modal. Attaching arms the
   Outcome's trigger rules on that thread (the trigger system fires only
   attached Outcomes); the fill-in modal carries an attach/detach toggle and
   its "Execute Outcome Now" button remains the one-shot run. The modal
   (`OutcomeRunModal`) and the picker (`OutcomePicker`) are exported for other
   plugins to embed.
-- The composer "+" menu carries one entry — **"Attach Outcome"** — in every
-  chatbox and the orchestrator's composer (in the orchestrator there is no
-  thread yet, so the modal falls through to a standalone run). The
-  orchestrator's panel action is likewise "Attach Outcome". The dashboard
+- The orchestrator's panel action is "Attach Outcome" — there is no thread
+  yet, so the modal falls through to a standalone run. The dashboard
   rail's ▶ Run stays a standalone one-shot.
 - **`bb outcomes`** CLI: `list`, `show`, `run [--thread] [--fill]`, `runs`,
   `status`.

@@ -3,9 +3,10 @@
 //
 // The dashboard is a persistent rail panel (the Outcome library, the
 // editor, recent runs). The thread-menu side is the plan's "run Outcome
-// against this Thread": a thread action whose choice list is every enabled
-// Outcome; picking one opens the embeddable run modal (fill-in-the-blanks,
-// Execute Outcome Now) through the app-wide overlay.
+// against this Thread": one entry in the thread's top-of-page ⋯ actions
+// menu whose choice list is every enabled Outcome; picking one opens the
+// embeddable run modal (fill-in-the-blanks, Execute Outcome Now) through
+// the app-wide overlay.
 
 import { type ReactNode, useEffect, useState } from "react";
 import {
@@ -170,8 +171,9 @@ export default definePluginApp((app) => {
     component: Dashboard,
   });
 
-  // The thread menu's "Run Outcome against this Thread": one action whose
-  // choice list is every enabled Outcome; the pick opens the run modal.
+  // The thread's ⋯ actions menu entry ("Attach Outcome"): the single place
+  // the attach flow lives. The choice list is every enabled Outcome; the
+  // pick opens the run modal.
   app.slots.experimental_threadAction<{ outcomes: RunnableOutcome[] }>({
     id: "attach-outcome",
     title: "Attach Outcome to this Thread",
@@ -223,61 +225,6 @@ export default definePluginApp((app) => {
             outcomeName: picked.name,
             threadId: thread.id,
           });
-        },
-      };
-    },
-  });
-
-  // The thread chat's composer "+" menu: the surface that survives every
-  // sidebar replacement (Spools draws its own thread list, so ⋯-menu entries
-  // never show there) — the composer is core-owned in every thread view and
-  // in the New Thread orchestrator. One row covers both: a thread composer
-  // runs against that thread; the orchestrator's composer runs standalone.
-  app.composer.customize({
-    id: "run-outcome",
-    plusMenu: [
-      {
-        id: "attach-outcome",
-        label: "Attach Outcome",
-        icon: "Target",
-        description: "Arm the Outcome's triggers on this thread (it runs when they match)",
-        run({ composer }) {
-          const scope = composer.scope;
-          const threadId =
-            scope.kind === "thread" || scope.kind === "queued-message" ? scope.threadId : null;
-          requestRun({ outcomeId: null, outcomeName: "", threadId });
-        },
-      },
-    ],
-  });
-
-  // The timeline's per-message action: "Run Outcome against this Thread"
-  // from the thread chat itself, on any message, independent of the sidebar.
-  app.slots.messageAction({
-    id: "attach-outcome",
-    title: "Attach Outcome to this Thread",
-    icon: "Target",
-    run({ threadId }) {
-      requestRun({ outcomeId: null, outcomeName: "", threadId });
-    },
-  });
-
-  // The thread chat's header button: a plain button (header placement can't
-  // carry a choice list), so it opens the overlay's picker step with this
-  // thread carried — pick the Outcome, get the fill-in modal against it.
-  app.slots.experimental_threadAction({
-    id: "attach-outcome-header",
-    title: "Attach Outcome to this Thread",
-    icon: "Target",
-    group: "2_organize",
-    order: 59,
-    placement: "header",
-    item({ thread }) {
-      return {
-        label: "Attach Outcome",
-        icon: "Target",
-        run() {
-          requestRun({ outcomeId: null, outcomeName: "", threadId: thread.id });
         },
       };
     },

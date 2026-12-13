@@ -88,13 +88,9 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor
   (definition, pre-actions + routing, triggers, constraints with slot/side-effect
   editors), and the runs ledger.
-- **"Attach Outcome" surfaces** (independent of the sidebar's thread list, so
-  they survive Spools and other list replacements): the composer's **"+"
-  menu** row — one entry, "Attach Outcome", in every chatbox and the
-  orchestrator's composer — plus a **per-message timeline action**, a
-  **header button** in the open thread chat, the **⋯ menu dropdown** on the
-  surfaces that draw bb's thread actions menu, and the orchestrator's panel
-  action. Attaching arms the
+- **"Attach Outcome" surface** — one place only: the **⋯ actions menu** at
+  the top of the thread chat (and the same entry in the thread row menus),
+  plus the orchestrator's panel action. Attaching arms the
   Outcome's triggers on that thread: the trigger system fires only Outcomes
   attached to the thread (global "Auto-triggers enabled" stays the master
   switch). Each surface opens the run modal — the picker step first when no
