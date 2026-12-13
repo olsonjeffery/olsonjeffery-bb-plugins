@@ -63,6 +63,7 @@ const persona: Persona = {
   emoji: "🏴‍☠️",
   color: null,
   threadTagId: null,
+  outcomeIds: [],
   prompts: [
     {
       id: "prompt_1",
@@ -634,6 +635,7 @@ describe("rowToPersona", () => {
     emoji: "🏴‍☠️",
     color: null,
     thread_tag_id: null,
+    outcome_ids: "[]",
     instructions: "Always answer in pirate speak.",
     provider_id: "codex",
     model: "gpt-5.5",
@@ -1066,6 +1068,7 @@ describe("personaToExport", () => {
       emoji: "🏴‍☠️",
       color: "violet",
       threadTagId: null,
+      outcomeIds: [],
       prompts: [],
       providerId: "codex",
       model: "gpt-5.5",

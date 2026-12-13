@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type {
   ComposerMention,
   PluginSidebarThread,
@@ -21,6 +21,7 @@ const PERSONA_WITH_CHATS = {
   name: "Pirate",
   emoji: "🏴‍☠️",
   color: null,
+  outcomeIds: [],
   prompts: [
     {
       id: "prompt_1",
@@ -47,6 +48,7 @@ const PERSONA_NO_CHATS = {
   name: "Builder",
   emoji: "🤖",
   color: "rose",
+  outcomeIds: [],
   prompts: [
     {
       id: "prompt_2",
@@ -73,6 +75,7 @@ const PERSONA_DRAFT = {
   name: "",
   emoji: "🧪",
   color: null,
+  outcomeIds: [],
   prompts: [],
   providerId: "",
   model: "",
@@ -89,6 +92,7 @@ const PERSONA_NAMED_DRAFT = {
   name: "Switcher",
   emoji: "🧪",
   color: null,
+  outcomeIds: [],
   prompts: [],
   providerId: "codex",
   model: "gpt-5.5",
@@ -107,6 +111,7 @@ const PERSONA_WITH_NOTE = {
   name: "Zookeeper",
   emoji: "🐙",
   color: "violet",
+  outcomeIds: [],
   prompts: [
     {
       id: "prompt_note",
@@ -155,6 +160,8 @@ const PERSONA_WITH_DOC = {
   reasoningLevel: "medium" as const,
   projectId: null,
   defaultUserMessage: "",
+  // One Outcome already attached: the editor seeds the multi-select from it.
+  outcomeIds: ["outcome_1"],
   status: "published" as const,
   createdAt: 0,
   updatedAt: 3,
@@ -345,6 +352,31 @@ const DOCS_ROW = {
   available: true,
 };
 
+// The Outcomes health row: absent from the default host fixture, with no
+// install link (a full plugin with its own prerequisites).
+const OUTCOMES_ROW_MISSING = {
+  id: "outcomes",
+  label: "Outcomes",
+  installed: false,
+  enabled: false,
+  status: null,
+  version: null,
+  installUrl: null,
+  available: false,
+};
+
+// The same row with the Outcomes plugin installed and running.
+const OUTCOMES_ROW = {
+  id: "outcomes",
+  label: "Outcomes",
+  installed: true,
+  enabled: true,
+  status: "running",
+  version: "0.5.0",
+  installUrl: null,
+  available: true,
+};
+
 const DOCS_ROW_MISSING = {
   id: "simple-notes",
   label: "Docs",
@@ -359,7 +391,7 @@ const DOCS_ROW_MISSING = {
 const HEALTH_AVAILABLE = {
   floatingNotesAvailable: true,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
@@ -369,14 +401,14 @@ const HEALTH_AVAILABLE = {
 const HEALTH_MISSING = {
   floatingNotesAvailable: false,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW_MISSING, THREAD_TAGS_ROW, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW_MISSING, THREAD_TAGS_ROW, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
 const HEALTH_DISABLED = {
   floatingNotesAvailable: false,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW_DISABLED, THREAD_TAGS_ROW, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW_DISABLED, THREAD_TAGS_ROW, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
@@ -385,7 +417,7 @@ const HEALTH_DISABLED = {
 const HEALTH_DOCS_MISSING = {
   floatingNotesAvailable: true,
   docsAvailable: false,
-  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW_MISSING],
+  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW_MISSING, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
@@ -393,7 +425,7 @@ const HEALTH_THREAD_TAGS_MISSING = {
   floatingNotesAvailable: true,
   threadTagsAvailable: false,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW_MISSING, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW_MISSING, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
@@ -401,7 +433,7 @@ const HEALTH_THREAD_TAGS_INSTALLED = {
   floatingNotesAvailable: true,
   threadTagsAvailable: true,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_MANAGED,
 };
 
@@ -409,7 +441,7 @@ const HEALTH_THREAD_TAGS_INSTALLED = {
 const HEALTH_PATH_INSTALL = {
   floatingNotesAvailable: true,
   docsAvailable: true,
-  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW],
+  tools: [FLOATING_NOTES_ROW, THREAD_TAGS_ROW, DOCS_ROW, OUTCOMES_ROW_MISSING],
   self: SELF_PATH,
 };
 
@@ -428,6 +460,15 @@ const FLOATING_NOTES = {
       body: "Feed crackers twice a day.",
       updatedAt: 10,
     },
+  ],
+};
+
+// The Outcomes library the editor's Outcome dropdown offers: two enabled
+// Outcomes (tests may swap this RPC for their own list).
+const OUTCOME_OPTIONS = {
+  outcomes: [
+    { id: "outcome_1", name: "🎯 Quality gate", icon: "🎯" },
+    { id: "outcome_2", name: "🚨 Stuck detector", icon: "🚨" },
   ],
 };
 
@@ -529,6 +570,7 @@ const RPC = {
   getPluginHealth: () => HEALTH_AVAILABLE,
   listFloatingNotes: () => FLOATING_NOTES,
   listDocsSources: () => DOCS_SOURCES,
+  listOutcomeOptions: () => OUTCOME_OPTIONS,
 };
 
 async function loadPanel() {
@@ -537,6 +579,21 @@ async function loadPanel() {
   expect(panel).toBeDefined();
   return panel!;
 }
+
+// Every renderSlot leaves its tree mounted on the shared document body
+// (the harness's unmount only fires for composer-owning slots), so without
+// this each test would see the previous tests' rendered panels too —
+// duplicate labels, duplicate text, and realtime reloads fanning out to
+// stale listeners. Testing Library's own auto-cleanup is registered FIRST
+// (this file imports it before any test runs), so its afterEach already
+// unmounts every rendered slot; this explicit pass only guarantees React's
+// passive unmount effects — including the editor's unmount-flush save —
+// settle inside act() before the next test starts.
+afterEach(() => {
+  act(() => {
+    cleanup();
+  });
+});
 
 /** A full PluginSidebarThread with idle defaults, for sidebarThreads fixtures. */
 function sidebarThread(
@@ -1053,7 +1110,7 @@ describe("personas nav panel", () => {
             ...HEALTH_MISSING,
             floatingNotesAvailable: false,
             docsAvailable: false,
-            tools: [FLOATING_NOTES_ROW_MISSING, THREAD_TAGS_ROW, DOCS_ROW_MISSING],
+            tools: [FLOATING_NOTES_ROW_MISSING, THREAD_TAGS_ROW, DOCS_ROW_MISSING, OUTCOMES_ROW_MISSING],
           }),
         },
       },
@@ -2207,9 +2264,9 @@ describe("plugin health settings section", () => {
       rpc: { ...RPC, getPluginHealth: () => HEALTH_MISSING },
     });
 
-    const icon = await slot.findByLabelText("Not available");
+    const icon = (await slot.findAllByLabelText("Not available"))[0]!;
     expect(icon.getAttribute("class")).toContain("text-destructive");
-    expect(slot.getByText("Not installed")).toBeTruthy();
+    expect(slot.getAllByText("Not installed").length).toBeGreaterThan(0);
 
     const installLink = slot.getByRole("link", { name: "Install" });
     expect(installLink.getAttribute("href")).toBe(
@@ -2225,7 +2282,7 @@ describe("plugin health settings section", () => {
       rpc: { ...RPC, getPluginHealth: () => HEALTH_DISABLED },
     });
 
-    const icon = await slot.findByLabelText("Not available");
+    const icon = (await slot.findAllByLabelText("Not available"))[0]!;
     expect(icon.getAttribute("class")).toContain("text-destructive");
     expect(slot.getByText("Installed — disabled")).toBeTruthy();
     expect(slot.queryByRole("link", { name: "Install" })).toBeNull();
@@ -2239,7 +2296,7 @@ describe("plugin health settings section", () => {
     });
 
     await slot.findByText("Thread Tags");
-    expect(slot.getByText("Not installed")).toBeTruthy();
+    expect(slot.getAllByText("Not installed").length).toBeGreaterThan(0);
     // One-click install, not an outbound link: the button carries the row.
     const button = slot.getByRole("button", {
       name: "Install This Plugin",
@@ -2443,6 +2500,82 @@ describe("Default User Message editor field", () => {
 
 
 
+
+describe("Outcome multi-select editor field", () => {
+  it("seeds from the stored list, toggles choices into the save patch, and removes entries", async () => {
+    const panel = await loadPanel();
+    const slot = renderSlot(panel, { subPath: "persona_8/edit" }, { rpc: RPC });
+
+    // The stored choice seeds the control, and the attached row renders.
+    await slot.findByText("1 outcome attached");
+    await slot.findByText("🎯 Quality gate");
+
+    // Open the dropdown and check the second Outcome.
+    fireEvent.click(
+      slot.getByRole("button", { name: "Attach Outcomes" }),
+    );
+    const stuck = await slot.findByRole("menuitemcheckbox", {
+      name: /Stuck detector/,
+    });
+    fireEvent.click(stuck);
+    await slot.findByText("2 outcomes attached");
+
+    // The toggle autosaves as the whole list, in pick order. The debounce
+    // timer was armed with real timers when the toggle landed, so the flush
+    // is driven through the slot's own realtime channel: the editor's
+    // useQuery subscribes to "personas", and one emit reloads its query —
+    // a fresh render with the same key re-runs the debounce effect
+    // (clear + arm), and the debounce then fires on its real timer. The
+    // emit runs inside act() internally, so React settles before the wait.
+    await slot.findByText("2 outcomes attached");
+    await slot.behavior.emitRealtime("personas", { changedAt: 1 });
+    const saveCall = await waitFor(
+      () => {
+        const call = slot.inspection.rpcCalls.find(
+          (entry) => entry.method === "savePersona",
+        );
+        expect(call?.input).toMatchObject({
+          personaId: "persona_8",
+          patch: { outcomeIds: ["outcome_1", "outcome_2"] },
+        });
+        return call;
+      },
+      { timeout: 3000 },
+    );
+    expect(saveCall).toBeDefined();
+
+    // Remove one attached Outcome through its row's button; the row's
+    // state update is a plain setState, so a second realtime flush drives
+    // its own debounce and the row count drops.
+    fireEvent.click(
+      slot.getByRole("button", {
+        name: "Detach outcome: 🚨 Stuck detector",
+      }),
+    );
+    await slot.behavior.emitRealtime("personas", { changedAt: 2 });
+    await waitFor(() => {
+      expect(slot.queryByText("2 outcomes attached")).toBeNull();
+    });
+    expect(slot.getByText("1 outcome attached")).toBeDefined();
+
+    slot.lifecycle.unmount();
+  });
+
+  it("offers no choice and disables the control when the library is empty", async () => {
+    const panel = await loadPanel();
+    const slot = renderSlot(panel, { subPath: "persona_1/edit" }, {
+      rpc: { ...RPC, listOutcomeOptions: () => ({ outcomes: [] }) },
+    });
+
+    await slot.findByText("No outcomes available");
+    const control = slot.getByRole("button", {
+      name: "Attach Outcomes",
+    }) as HTMLButtonElement;
+    expect(control.disabled).toBe(true);
+
+    slot.lifecycle.unmount();
+  });
+});
 
 describe("persona inline action & picker", () => {
   // The wire the picker inserts: a plugin mention pill from the "personas"

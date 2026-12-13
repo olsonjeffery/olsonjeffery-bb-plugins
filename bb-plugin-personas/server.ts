@@ -25,11 +25,16 @@ import {
   joinedPromptText,
   MAX_DEFAULT_USER_MESSAGE,
   MAX_NAME,
+  MAX_OUTCOME_IDS_PER_PERSONA,
   MAX_PROMPT_TEXT,
   MENTION_PROVIDER_ID,
   newPersonaId,
   newPromptId,
   NOTE_UNAVAILABLE_TEXT,
+  outcomeIdFromDispatchBlocks,
+  OUTCOME_MENTION_PROVIDER_ID,
+  parseOutcomeIds,
+  serializeOutcomeIds,
   PERSONA_COLORS,
   personaIdFromDispatchBlocks,
   personaToExport,
@@ -54,6 +59,8 @@ import {
   FLOATING_NOTES_PLUGIN_ID,
   isDocsAvailable,
   isFloatingNotesAvailable,
+  isOutcomesAvailable,
+  OUTCOMES_PLUGIN_ID,
   THREAD_TAGS_PLUGIN_ID,
   THREAD_TAGS_PLUGIN_SOURCE,
   isThreadTagsAvailable,
@@ -103,6 +110,9 @@ const PersonaSchema = z.object({
   // The Thread Tags plugin tag this persona rides under; null = none
   // provisioned yet (the server provisions from the emoji/title lazily).
   threadTagId: z.string().nullable(),
+  // The Outcomes plugin Outcomes this persona attaches to every chat it
+  // starts — a persona can carry several, in pick order.
+  outcomeIds: z.array(z.string()),
   prompts: z.array(PersonaPromptSchema),
   providerId: z.string(),
   model: z.string(),
@@ -129,6 +139,10 @@ const PersonaPatchSchema = z
     reasoningLevel: ReasoningLevel.nullable(),
     projectId: z.string().nullable(),
     defaultUserMessage: z.string().max(MAX_DEFAULT_USER_MESSAGE),
+    // The whole outcome list, replaced wholesale on each write (the editor
+    // confirms one batch); bounded so a forged patch can't carry an
+    // unbounded attach list into a dispatch.
+    outcomeIds: z.array(z.string().max(200)).max(MAX_OUTCOME_IDS_PER_PERSONA),
   })
   .partial()
   .strict();
@@ -258,6 +272,32 @@ const ThreadTagsStateOutput = z.object({
 // thread-tags' thread_set_tag reply.
 const ThreadTagsSetOutput = z.object({
   tagId: z.string().nullable(),
+});
+
+//
+// -- Outcomes (bb-plugin-outcomes) wire shapes ----------------------------------
+//
+// The same field-mirror approach the Thread Tags block above takes: only the
+// fields this plugin consumes are declared, and the rest of the other plugin's
+// payload is stripped by validation rather than becoming a cross-plugin
+// contract.
+
+/** One Outcome summary row, as this plugin reads it for the picker. */
+const OutcomeSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  icon: z.string(),
+  enabled: z.boolean(),
+});
+
+// outcomes' listOutcomes reply.
+const OutcomesListOutput = z.object({
+  outcomes: z.array(OutcomeSummarySchema),
+});
+
+// outcomes' attachOutcome reply.
+const OutcomesAttachOutput = z.object({
+  attached: z.boolean(),
 });
 
 // One persona of an export file, validated at the boundary. The field set
@@ -505,11 +545,36 @@ export const rpcContract = defineRpcContract({
   // badges bb's own installer with the same plugin source the marketplace
   // install resolves, then reports what the fresh install produced. Errors
   // (offline network, bad source string) propagate to the caller's toast.
+  // The settings row's one-click install for Thread Tags (see below). The
+  // Outcomes row has no install button — Outcomes is a full plugin with its
+  // own decision-model prerequisites, so a red X there just points at its
+  // marketplace page.
   installThreadTags: {
     input: z.null(),
     output: z.object({
       ok: z.boolean(),
       pluginId: z.string().nullable(),
+    }),
+  },
+
+  // -- Outcomes (bb-plugin-outcomes) ------------------------------------------
+
+  // The enabled Outcome library, for the persona editor's Outcome dropdown.
+  // Returns an empty list when the Outcomes plugin is absent or disabled, so
+  // the editor simply offers no choice rather than failing; the same
+  // one-plugin rule the health flags use gates the write path (savePersona's
+  // outcomeIds) — though the list itself is stored unvalidated, like the
+  // thread-tag pointer, and the dispatch binding degrades on a stale id.
+  listOutcomeOptions: {
+    input: z.null(),
+    output: z.object({
+      outcomes: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          icon: z.string(),
+        }),
+      ),
     }),
   },
 
@@ -603,6 +668,10 @@ export default async function plugin(bb: BbPluginApi) {
     // The Thread Tags plugin tag this persona rides under. NULL = none
     // provisioned yet; provisioning happens lazily against the live tag set.
     `ALTER TABLE personas ADD COLUMN thread_tag_id TEXT`,
+    // The Outcomes plugin Outcomes this persona attaches to every chat it
+    // starts, as a JSON array. NULL = none chosen; the binding attaches
+    // nothing for null.
+    `ALTER TABLE personas ADD COLUMN outcome_ids TEXT`,
   ]);
 
   // One-time carry-over from the pre-rename schema (tables `bots` and
@@ -961,6 +1030,65 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
+   * Attaches the persona's chosen Outcomes to one freshly-bound thread — the
+   * Outcome side of the pill dispatch. Attaching ARMS each Outcome's triggers
+   * on the thread; nothing runs now, and each trigger rule only fires when
+   * its own definition says it should. Fire-and-forget (the hook stays
+   * synchronous) and never acts when Outcomes is missing: a no-plugin BB
+   * just binds the thread, exactly as before. One stale or deleted id only
+   * skips its own attach — the rest still arm.
+   */
+  function attachPersonaOutcomes(threadId: string, personaId: string): void {
+    const outcomeIds = personasById.get(personaId)?.outcomeIds ?? [];
+    if (outcomeIds.length === 0) return;
+    void (async () => {
+      try {
+        const { plugins } = await bb.sdk.plugins.list();
+        if (!isOutcomesAvailable(plugins)) return;
+        const listed = await bb.sdk.plugins.callRpc({
+          pluginId: OUTCOMES_PLUGIN_ID,
+          method: "listOutcomes",
+          input: null,
+          outputSchema: OutcomesListOutput,
+        });
+        for (const outcomeId of outcomeIds) {
+          const outcome = listed.outcomes.find(
+            (entry) => entry.id === outcomeId && entry.enabled,
+          );
+          if (outcome === undefined) {
+            // Deleted or disabled since it was chosen: the pointer stays (it's
+            // the user's choice), but this thread binds without that attach.
+            bb.log.warn(
+              `outcome ${outcomeId} is no longer enabled; thread ${threadId} bound without it`,
+            );
+            continue;
+          }
+          try {
+            await bb.sdk.plugins.callRpc({
+              pluginId: OUTCOMES_PLUGIN_ID,
+              method: "attachOutcome",
+              input: { threadId, outcomeId },
+              outputSchema: OutcomesAttachOutput,
+            });
+            bb.log.info(
+              `attached outcome ${outcomeId} to thread ${threadId} (persona ${personaId})`,
+            );
+          } catch (cause) {
+            // One failing attach never sinks the others.
+            bb.log.warn(
+              `outcome attachment failed for ${outcomeId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            );
+          }
+        }
+      } catch (cause) {
+        bb.log.warn(
+          `outcome attachment failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      }
+    })();
+  }
+
+  /**
    * Delivers the pool's overflow — the part of a persona's standing
    * instructions the per-turn injection had to clamp away — to a freshly
    * bound thread as ordinary, VISIBLE messages, each cut at the nearest
@@ -1130,6 +1258,11 @@ export default async function plugin(bb: BbPluginApi) {
     // after it starts — visible messages, so the user sees the whole
     // persona arrive. Fire-and-forget; the hook stays synchronous.
     void deliverOverflowInstructions(context.thread.id, persona.id);
+    // The Outcome side of the binding: the persona's chosen Outcomes (if any)
+    // get attached to the fresh thread, arming their triggers — nothing runs
+    // until those triggers say so. Fire-and-forget; the hook stays
+    // synchronous, and a missing Outcomes plugin is a quiet no-op.
+    attachPersonaOutcomes(context.thread.id, persona.id);
     // The rail learns the new chat on the next refresh; the same channel the
     // start/unarchive/delete paths ping.
     announce();
@@ -1172,6 +1305,13 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  async function assertOutcomesAvailable(): Promise<void> {
+    const { plugins } = await bb.sdk.plugins.list();
+    if (!isOutcomesAvailable(plugins)) {
+      throw new Error("Outcomes is not installed and enabled");
+    }
+  }
+
   bb.rpc.register(rpcContract, {
     listPersonas: () => ({
       personas: [...personasById.values()]
@@ -1201,6 +1341,7 @@ export default async function plugin(bb: BbPluginApi) {
         emoji: pickEmoji(),
         color: null,
         threadTagId: null,
+        outcomeIds: [],
         prompts: promptsFor(id),
         providerId: "",
         model: "",
@@ -1259,13 +1400,16 @@ export default async function plugin(bb: BbPluginApi) {
         ...(patch.defaultUserMessage !== undefined
           ? { defaultUserMessage: clampDefaultUserMessage(patch.defaultUserMessage) }
           : {}),
+        ...(patch.outcomeIds !== undefined
+          ? { outcomeIds: parseOutcomeIds(serializeOutcomeIds(patch.outcomeIds)) }
+          : {}),
         updatedAt: Date.now(),
       };
       db.prepare(
         `UPDATE personas
             SET name = ?, emoji = ?, color = ?, provider_id = ?,
                 model = ?, reasoning_level = ?, project_id = ?,
-                default_user_message = ?, updated_at = ?
+                default_user_message = ?, outcome_ids = ?, updated_at = ?
           WHERE id = ?`,
       ).run(
         persona.name,
@@ -1276,6 +1420,7 @@ export default async function plugin(bb: BbPluginApi) {
         persona.reasoningLevel,
         persona.projectId,
         persona.defaultUserMessage,
+        serializeOutcomeIds(persona.outcomeIds),
         persona.updatedAt,
         persona.id,
       );
@@ -1866,6 +2011,9 @@ export default async function plugin(bb: BbPluginApi) {
               emoji: exported.emoji,
               color: exported.color,
               threadTagId: null,
+              // Outcome ids don't survive an export either — two BBs'
+              // Outcomes libraries don't share a namespace.
+              outcomeIds: [],
               prompts: pool,
               providerId: exported.providerId,
               model: exported.model,
@@ -1887,6 +2035,10 @@ export default async function plugin(bb: BbPluginApi) {
             // file carries no tag ids because the tag sets of two BBs don't
             // share a namespace.
             threadTagId: null,
+            // Outcome ids don't survive an export either: two BBs' Outcomes
+            // libraries don't share a namespace, so an imported persona
+            // starts with no Outcomes attached.
+            outcomeIds: [],
             prompts: pool,
             providerId: exported.providerId,
             model: exported.model,
@@ -1990,6 +2142,41 @@ export default async function plugin(bb: BbPluginApi) {
         });
         announce();
         return { ok: true, pluginId: installed?.id ?? THREAD_TAGS_PLUGIN_ID };
+      }
+    },
+
+    // -- Outcomes (bb-plugin-outcomes) -----------------------------------------
+
+    // The enabled Outcome library for the editor's dropdown, icon-prefixed
+    // and newest-first. An absent plugin reads as an empty list: the editor
+    // just shows no Outcome choice.
+    listOutcomeOptions: async () => {
+      const { plugins } = await bb.sdk.plugins.list();
+      if (!isOutcomesAvailable(plugins)) return { outcomes: [] };
+      try {
+        const listed = await bb.sdk.plugins.callRpc({
+          pluginId: OUTCOMES_PLUGIN_ID,
+          method: "listOutcomes",
+          input: null,
+          outputSchema: OutcomesListOutput,
+        });
+        return {
+          outcomes: listed.outcomes
+            .filter((outcome) => outcome.enabled)
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((outcome) => ({
+              id: outcome.id,
+              // The icon leads the display name, so the sort above stays a
+              // plain name sort without emoji prefixes interfering.
+              name: `${outcome.icon} ${outcome.name}`.trim(),
+              icon: outcome.icon,
+            })),
+        };
+      } catch (cause) {
+        bb.log.warn(
+          `outcome list read failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+        return { outcomes: [] };
       }
     },
 

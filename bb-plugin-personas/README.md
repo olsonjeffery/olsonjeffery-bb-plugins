@@ -25,6 +25,7 @@ works best for code.
 - A Floating Note straight into a prompt pool when the Floating Notes plugin is installed and enabled — the entry shows the note's current content, and editing the note later updates every chat that receives it
 - A document from a Docs vault the same way — the entry reads the file's current content live (BB's built-in Docs plugin provides the vaults; nothing extra to install)
 - A sidebar badge on every chat a persona starts when the Thread Tags plugin is installed: the persona picks one of the plugin's tags (or gets a default built from its own emoji or title), and the Plugin health box offers a one-click **Install This Plugin** button while Thread Tags is missing
+- Any number of Outcomes attached to the persona when the Outcomes plugin is installed: every chat the persona starts gets those Outcomes attached, arming their triggers — nothing runs until each Outcome's own trigger definition says it should
 - A project connection when a persona needs repository context, and projectless personas for everyday conversations
 - A persona button on the New Thread composer: pick a persona for this session from a popup of your published fleet — a persona chip rides along in the draft, and the message you send starts a thread owned by that persona
 - A persona button in every thread header showing who the conversation is chatting as — the persona's emoji and name — with a click-through into that persona's settings; on compact viewports it folds into the thread menu
@@ -39,6 +40,7 @@ works best for code.
 - bb `>=0.39.0`
 - The [Floating Notes](https://github.com/vburojevic/bb-plugin-floating-notes) plugin, installed and enabled, for note prompts (everything else works without it)
 - The [Thread Tags](https://github.com/VladPolet/bb-plugin-thread-tags) plugin, installed and enabled, for sidebar badges on persona chats (everything else works without it — and the settings page can install it for you one-click)
+- The Outcomes plugin, installed and enabled, for attaching Outcomes to every chat a persona starts (everything else works without it)
 
 ## Install
 
@@ -168,6 +170,11 @@ plugin returns, but nothing is tagged until it's installed again.
 
 While Thread Tags is not installed, the Plugin health box's Thread Tags row —
 always visible — offers the **Install This Plugin** button instead.
+
+### Outcomes attached to every chat
+
+When the Outcomes plugin is installed and enabled, the persona settings' provider/model grid carries an **Outcomes** multi-select. Check as many Outcomes as the persona should carry (up to 10); each attached Outcome is listed with a Remove button, and a stored id the Outcomes library no longer knows reads as "unavailable" rather than disappearing silently. From then on, every chat started through the persona's pill gets each chosen Outcome **attached** — which arms that Outcome's triggers on the thread. Nothing runs immediately: an Outcome fires only when its own trigger definition says it should (per the Outcomes plugin's trigger system and its auto-triggers setting). An Outcome that was deleted or disabled since it was chosen is skipped for that thread — and only for that one; the rest still attach. While the Outcomes plugin is missing, the control disables itself and new threads simply bind without any attachment. Outcomes live in
+[olsonjeffery/bb-plugin-outcomes](https://github.com/olsonjeffery/olsonjeffery-bb-plugins).
 
 ### The persona chip and its settings-first page
 

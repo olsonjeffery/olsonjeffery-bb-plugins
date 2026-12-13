@@ -87,6 +87,53 @@ export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
 export type PersonaStatus = "draft" | "published";
 
+/**
+ * The mention provider id the outcome pill is owned by — deliberately NOT
+ * the personas pill provider, so a dispatch's mention scan can tell the two
+ * apart by provider alone.
+ */
+export const OUTCOME_MENTION_PROVIDER_ID = "personas-outcome";
+
+/**
+ * Parses a persona row's stored outcome-id JSON. Any unrecognized or
+ * pre-integration value reads as an empty list: non-string entries are
+ * dropped, duplicates collapse, and the result is capped so one stored blob
+ * can never carry an unbounded attach list into a dispatch.
+ */
+export function parseOutcomeIds(stored: string | null): string[] {
+  if (stored === null) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const ids: string[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "string" || entry.length === 0) continue;
+    if (ids.includes(entry)) continue;
+    ids.push(entry);
+    if (ids.length >= MAX_OUTCOME_IDS_PER_PERSONA) break;
+  }
+  return ids;
+}
+
+/**
+ * Serializes a persona's outcome ids for storage: deduped, bounded, and
+ * JSON-encoded. An empty list stores as "[]", never null — the column's
+ * presence is not the signal; the parsed list is.
+ */
+export function serializeOutcomeIds(outcomeIds: readonly string[]): string {
+  const deduped: string[] = [];
+  for (const id of outcomeIds) {
+    if (id.length === 0 || deduped.includes(id)) continue;
+    deduped.push(id);
+    if (deduped.length >= MAX_OUTCOME_IDS_PER_PERSONA) break;
+  }
+  return JSON.stringify(deduped);
+}
+
 export interface Persona {
   id: string;
   name: string;
@@ -101,6 +148,14 @@ export interface Persona {
    * way, re-provisioning outside of any read path.
    */
   threadTagId: string | null;
+  /**
+   * The Outcomes plugin Outcomes this persona attaches to every chat it
+   * starts — a persona can carry several, in pick order. Empty array = none
+   * chosen; an id the Outcomes library no longer knows (deleted, or
+   * Outcomes uninstalled) degrades quietly per-entry — the binding skips
+   * that attach and nothing else changes.
+   */
+  outcomeIds: string[];
   /** The persona's prompt pool; injected into every turn of its chats. */
   prompts: PersonaPrompt[];
   providerId: string;
@@ -134,6 +189,12 @@ export type PromptType = (typeof PROMPT_TYPES)[number];
  * more than a typed prompt could.
  */
 export const MAX_PROMPT_TEXT = MAX_INSTRUCTIONS;
+
+/**
+ * The most Outcomes one persona may carry. The editor's multi-select
+ * enforces it too; this is the durable cap the storage layer obeys.
+ */
+export const MAX_OUTCOME_IDS_PER_PERSONA = 10;
 
 /** How much of a prompt's text a pool entry displays before its ellipsis. */
 export const PROMPT_PREVIEW_LIMIT = 50;
@@ -753,6 +814,56 @@ export function personaIdFromDispatchItemId(itemId: string): string | undefined 
  * The first wins: the UI enforces one pill per draft, so an order beyond
  * first only matters for a pill someone typed in through the @-menu.
  */
+/**
+ * The mention resource an outcome pill is owned by: the dedicated
+ * "personas-outcome" provider (never the personas pill provider, so a
+ * dispatch can tell the two pills apart by provider alone) plus a non-empty
+ * string item id. Duck-typed like isPersonaPillResource — core-owned shapes
+ * are trusted minimally.
+ */
+export function isOutcomePillResource(
+  resource: unknown,
+): resource is { kind: "plugin"; pluginId: string; itemId: string } {
+  if (typeof resource !== "object" || resource === null) return false;
+  const candidate = resource as WireMentionResource;
+  return (
+    candidate.kind === "plugin" &&
+    candidate.pluginId === OUTCOME_MENTION_PROVIDER_ID &&
+    typeof candidate.itemId === "string" &&
+    candidate.itemId.length > 0
+  );
+}
+
+/**
+ * The FIRST outcome pill found in a dispatch's input blocks, else undefined.
+ * The outcome pill's item id is the Outcome id bare (the outcome mention
+ * provider registers it as-is), but a namespaced "${providerId}:${itemId}"
+ * wire id is accepted too, the same leniency the persona pill scan takes.
+ */
+export function outcomeIdFromDispatchBlocks(
+  blocks: readonly unknown[],
+): string | undefined {
+  for (const block of blocks) {
+    if (
+      typeof block !== "object" ||
+      block === null ||
+      (block as WireTextBlock).type !== "text"
+    ) {
+      continue;
+    }
+    for (const mention of (block as WireTextBlock).mentions ?? []) {
+      if (typeof mention !== "object" || mention === null) continue;
+      const resource = (mention as { resource?: unknown }).resource;
+      if (!isOutcomePillResource(resource)) continue;
+      const itemId = resource.itemId;
+      const separatorIndex = itemId.indexOf(":");
+      const bare = separatorIndex < 0 ? itemId : itemId.slice(separatorIndex + 1);
+      if (bare.length > 0) return bare;
+    }
+  }
+  return undefined;
+}
+
 export function personaIdFromDispatchBlocks(
   blocks: readonly unknown[],
   pluginId: string,
@@ -940,6 +1051,7 @@ export interface PersonaRow {
   emoji: string;
   color: string | null;
   thread_tag_id: string | null;
+  outcome_ids: string | null;
   instructions: string;
   provider_id: string;
   model: string;
@@ -1024,6 +1136,10 @@ export function rowToPersona(row: PersonaRow, prompts: PersonaPrompt[]): Persona
     color: isPersonaColor(row.color) ? row.color : null,
     // Null when the column predates this integration or no tag is provisioned.
     threadTagId: row.thread_tag_id ?? null,
+    // The outcome ids ride as a JSON array in one column; an unreadable or
+    // pre-integration value reads as an empty list (the binding simply
+    // attaches nothing for it).
+    outcomeIds: parseOutcomeIds(row.outcome_ids),
     prompts,
     providerId: row.provider_id,
     model: row.model,

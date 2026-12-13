@@ -176,6 +176,33 @@ the persona starts wears that badge in the sidebar:
   (`ThreadTagBadge`) draws thread-tags' own badge look: solid color, text
   tone flipped on luminance, square for single glyphs.
 
+## Outcomes attached to every chat
+
+When the Outcomes plugin is installed and enabled, the persona editor's
+provider/model grid carries an **Outcomes** multi-select: the persona checks
+as many enabled Outcomes as it should carry (up to
+`MAX_OUTCOME_IDS_PER_PERSONA`), and the list (`outcomeIds` on `Persona`, the
+row's `outcome_ids` JSON column) autosaves like every other field via
+`savePersona`'s patch key. Exports deliberately drop it — two BBs' Outcomes
+libraries don't share a namespace — so an imported persona starts with none.
+
+- The dispatch hook's binding fires `attachPersonaOutcomes` fire-and-forget
+  right after the persona_threads write, alongside the tag and overflow sides:
+  fresh availability check → `listOutcomes` → one `attachOutcome` RPC per
+  enabled chosen id. It MUST stay out of the synchronous hook path, and every
+  failure only logs — a missing Outcomes plugin means plain unattached threads,
+  exactly as before.
+- Attaching only ARMS triggers: the Outcomes plugin's trigger system owns
+  firing, per each Outcome's own trigger rules and its auto-triggers setting.
+  The Personas plugin never executes an Outcome itself.
+- A chosen id that is deleted or disabled in the library is skipped for that
+  thread — and only that attach; the rest still arm. The stored pointer stays
+  (it's the user's choice); the editor renders a stale id as "unavailable".
+- The dropdown reads `listOutcomeOptions` (the enabled library, icon-prefixed
+  and name-sorted, through the same one-plugin availability rule the health
+  flags use); a failing or absent Outcomes plugin reads as an empty list, and
+  the control disables itself with "No outcomes available".
+
 ## The persona chip (R5 flow)
 
 Chatting as a persona starts from the **New Thread composer's persona
@@ -215,7 +242,8 @@ button**, not from any persona page:
   deleted personas map to nothing; every pass of the same thread is
   idempotent. `startChat` and its composer-request schema are GONE — the
   binding moved into the hook, and it now works from ANY message carrying a
-  pill, whenever it was typed from.
+  pill, whenever it was typed from. The same binding also fires
+  `attachPersonaOutcomes` (see "Outcomes attached to every chat").
 
 ## The Thread Info chip (R6)
 
@@ -347,6 +375,11 @@ personas between BB instances:
   settings and untagged new chats. The persona's stored tag pointer is kept
   while the plugin is away, so a re-install re-lights the old badges when
   that tag still exists there.
+- Outcomes missing degrades the same way: the editor's Outcome multi-select
+  disables itself ("No outcomes available") and new threads bind without any
+  attachment. The persona's stored outcome list is kept while the plugin is
+  away, so a re-install re-attaches the same Outcomes when they still exist
+  there.
 - Deleting a persona never deletes its chats — they just stop receiving the
   persona's prompts — and never deletes its Thread Tags tag either: the tag
   and any threads it's applied to belong to the tag set, not the persona's

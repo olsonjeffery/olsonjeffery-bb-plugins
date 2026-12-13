@@ -1948,6 +1948,19 @@ describe("getPluginHealth", () => {
         installUrl: null,
         available: true,
       },
+      {
+        // Outcomes isn't in this host's default list: the row reports the
+        // absence, with no install link (it's a full plugin with its own
+        // prerequisites — the marketplace page is the place to get it).
+        id: "outcomes",
+        label: "Outcomes",
+        installed: false,
+        enabled: false,
+        status: null,
+        version: null,
+        installUrl: null,
+        available: false,
+      },
     ]);
     expect(health.threadTagsAvailable).toBe(false);
     expect(health.docsAvailable).toBe(true);
@@ -2038,6 +2051,18 @@ describe("getPluginHealth", () => {
         // Missing too — but a built-in has no install link to offer.
         id: "simple-notes",
         label: "Docs",
+        installed: false,
+        enabled: false,
+        status: null,
+        version: null,
+        installUrl: null,
+        available: false,
+      },
+      {
+        // Missing as well, with no install link: Outcomes is a full plugin
+        // with its own prerequisites, so the marketplace page is the place.
+        id: "outcomes",
+        label: "Outcomes",
         installed: false,
         enabled: false,
         status: null,
@@ -2807,5 +2832,205 @@ describe("export/import", () => {
       color: "cyan",
     });
     expect(twin.prompts.map((p) => p.text)).toEqual([PROMPT_TEXT]);
+  });
+});
+
+describe("Outcomes", () => {
+  const OUTCOMES_ROW = {
+    id: "outcomes",
+    enabled: true,
+    status: "running",
+    version: "0.5.0",
+  };
+
+  /** The Outcome library the fixture's listOutcomes serves. */
+  let outcomes: { id: string; name: string; icon: string; enabled: boolean }[];
+  /** Every attachOutcome call, in order. */
+  let attaches: { threadId: string; outcomeId: string }[];
+
+  /** Puts outcomes on the installed list and bases its RPCs like the real plugin. */
+  function makeOutcomesAvailable() {
+    host.harness.inspection.sdk.stub(
+      "plugins.list",
+      (async () => ({
+        plugins: [
+          { id: "personas", enabled: true, status: "running", version: "1.2.0" },
+          OUTCOMES_ROW,
+        ],
+      })) as never,
+    );
+    return stubCrossPluginRpc({
+      "outcomes:listOutcomes": () => ({
+        outcomes: outcomes.map((outcome) => ({ ...outcome })),
+      }),
+      "outcomes:attachOutcome": (input) => {
+        const spec = input as { threadId: string; outcomeId: string };
+        attaches.push(spec);
+        return { attached: true };
+      },
+    });
+  }
+
+  beforeEach(() => {
+    outcomes = [
+      { id: "outcome_1", name: "Quality gate", icon: "🎯", enabled: true },
+      { id: "outcome_2", name: "Stuck detector", icon: "🚨", enabled: true },
+      { id: "outcome_3", name: "Retired", icon: "🗑️", enabled: false },
+    ];
+    attaches = [];
+  });
+
+  it("lists the enabled library, icon-prefixed and name-sorted; empty when the plugin is absent", async () => {
+    makeOutcomesAvailable();
+    const { outcomes: listed } = (await host.harness.behavior.callRpc(
+      "listOutcomeOptions",
+      null,
+    )) as { outcomes: { id: string; name: string }[] };
+    // The disabled Outcome never reaches the picker; names carry the icon.
+    expect(listed).toEqual([
+      { id: "outcome_1", name: "🎯 Quality gate", icon: "🎯" },
+      { id: "outcome_2", name: "🚨 Stuck detector", icon: "🚨" },
+    ]);
+
+    // No outcomes plugin installed: an empty list, not a failure.
+    host.harness.inspection.sdk.stub(
+      "plugins.list",
+      (async () => ({
+        plugins: [
+          { id: "personas", enabled: true, status: "running", version: "1.2.0" },
+        ],
+      })) as never,
+    );
+    const without = (await host.harness.behavior.callRpc(
+      "listOutcomeOptions",
+      null,
+    )) as { outcomes: unknown[] };
+    expect(without.outcomes).toEqual([]);
+  });
+
+  it("reads a failing Outcomes RPC as an empty list rather than throwing", async () => {
+    host.harness.inspection.sdk.stub(
+      "plugins.list",
+      (async () => ({
+        plugins: [
+          { id: "personas", enabled: true, status: "running", version: "1.2.0" },
+          OUTCOMES_ROW,
+        ],
+      })) as never,
+    );
+    stubCrossPluginRpc({});
+    const result = (await host.harness.behavior.callRpc(
+      "listOutcomeOptions",
+      null,
+    )) as { outcomes: unknown[] };
+    expect(result.outcomes).toEqual([]);
+  });
+
+  it("saves the outcome list, keeps it across a reload, and replaces it wholesale", async () => {
+    const { personaId } = (await host.harness.behavior.callRpc(
+      "createPersona",
+      null,
+    )) as { personaId: string };
+
+    const readIds = async () => {
+      const { persona } = (await host.harness.behavior.callRpc("getPersona", {
+        personaId,
+      })) as { persona: { outcomeIds: string[] } | null };
+      return persona === null ? null : persona.outcomeIds;
+    };
+    expect(await readIds()).toEqual([]);
+
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_1", "outcome_2"] },
+    });
+    expect(await readIds()).toEqual(["outcome_1", "outcome_2"]);
+
+    // The whole list is the write unit: one entry left is a replacement.
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_2"] },
+    });
+    expect(await readIds()).toEqual(["outcome_2"]);
+
+    // Durable storage, not session state.
+    await host.harness.lifecycle.reload(plugin);
+    expect(await readIds()).toEqual(["outcome_2"]);
+  });
+
+  it("collapses duplicate and empty ids at the storage layer", async () => {
+    const { personaId } = (await host.harness.behavior.callRpc(
+      "createPersona",
+      null,
+    )) as { personaId: string };
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_1", "outcome_1", ""] },
+    });
+    const { persona } = (await host.harness.behavior.callRpc("getPersona", {
+      personaId,
+    })) as { persona: { outcomeIds: string[] } | null };
+    expect(persona?.outcomeIds).toEqual(["outcome_1"]);
+  });
+
+  it("attaches every chosen Outcome when the thread binds, arming triggers without running", async () => {
+    makeOutcomesAvailable();
+    const personaId = await createPublishedPersona();
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_1", "outcome_2"] },
+    });
+
+    const threadId = dispatchThreadStart(personaId);
+    await vi.waitFor(() => {
+      expect(attaches).toHaveLength(2);
+    });
+    // Attach ARMS the triggers; nothing here executes an outcome — the
+    // trigger system owns firing, per each Outcome's own rules. Both chosen
+    // Outcomes attach (in pick order); the unchosen, disabled one never does.
+    expect(attaches).toEqual([
+      { threadId, outcomeId: "outcome_1" },
+      { threadId, outcomeId: "outcome_2" },
+    ]);
+  });
+
+  it("skips only the stale entries when one chosen Outcome was deleted or disabled", async () => {
+    makeOutcomesAvailable();
+    const personaId = await createPublishedPersona();
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_1", "outcome_3"] },
+    });
+
+    const threadId = dispatchThreadStart(personaId);
+    await vi.waitFor(() => {
+      expect(attaches).toHaveLength(1);
+    });
+    // outcome_3 is disabled in the library: its attach is skipped, the
+    // healthy one still arms. The stored pointer stays — the user's choice.
+    expect(attaches).toEqual([{ threadId, outcomeId: "outcome_1" }]);
+    const { persona } = (await host.harness.behavior.callRpc("getPersona", {
+      personaId,
+    })) as { persona: { outcomeIds: string[] } | null };
+    expect(persona?.outcomeIds).toEqual(["outcome_1", "outcome_3"]);
+  });
+
+  it("binds without any attach when the Outcomes plugin is missing", async () => {
+    // makeHost's default list has no outcomes plugin at all, so the binding
+    // never even reaches the (unstubbed) outcomes RPCs — a stray call would
+    // throw inside the fire-and-forget task rather than bind nothing.
+    const personaId = await createPublishedPersona();
+    await host.harness.behavior.callRpc("savePersona", {
+      personaId,
+      patch: { outcomeIds: ["outcome_1"] },
+    });
+
+    const threadId = dispatchThreadStart(personaId);
+    // Let any (buggy) attach fire-and-forget settle, then assert the thread
+    // still bound as a plain persona chat.
+    await Promise.resolve();
+    const provide = host.harness.registrations.instructionProvider!;
+    expect(provide({ threadId, projectId: "proj_personal" })).toContain("Pirate");
+    expect(attaches).toEqual([]);
   });
 });

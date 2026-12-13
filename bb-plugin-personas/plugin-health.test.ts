@@ -12,7 +12,9 @@ import {
   THREAD_TAGS_PLUGIN_URL,
   isDocsAvailable,
   isFloatingNotesAvailable,
+  isOutcomesAvailable,
   isThreadTagsAvailable,
+  OUTCOMES_PLUGIN_ID,
   pluginHealth,
   selfInstallLabel,
   type InstalledPluginSummary,
@@ -103,7 +105,7 @@ describe("pluginHealth", () => {
     ]);
     expect(report.threadTagsAvailable).toBe(true);
     expect(report.docsAvailable).toBe(true);
-    expect(report.tools).toHaveLength(3);
+    expect(report.tools).toHaveLength(4);
     expect(report.tools[1]).toMatchObject({
       id: THREAD_TAGS_PLUGIN_ID,
       label: "Thread Tags",
@@ -120,12 +122,45 @@ describe("pluginHealth", () => {
     });
   });
 
+  it("appends the Outcomes row after Docs, with no install link either way", () => {
+    const present = pluginHealth([
+      makePlugin({ id: OUTCOMES_PLUGIN_ID, version: "0.5.0" }),
+    ]);
+    expect(present.tools[3]).toMatchObject({
+      id: OUTCOMES_PLUGIN_ID,
+      label: "Outcomes",
+      installed: true,
+      available: true,
+      installUrl: null,
+    });
+    const missing = pluginHealth([]).tools[3]!;
+    expect(missing).toMatchObject({
+      id: OUTCOMES_PLUGIN_ID,
+      label: "Outcomes",
+      installed: false,
+      available: false,
+      installUrl: null,
+    });
+  });
+
   it("isDocsAvailable follows the same one-rule statuses", () => {
     expect(isDocsAvailable([makePlugin({ id: DOCS_PLUGIN_ID })])).toBe(true);
     expect(
       isDocsAvailable([makePlugin({ id: DOCS_PLUGIN_ID, status: "disabled" })]),
     ).toBe(false);
     expect(isDocsAvailable([])).toBe(false);
+  });
+
+  it("isOutcomesAvailable follows the same one-rule statuses", () => {
+    expect(isOutcomesAvailable([makePlugin({ id: OUTCOMES_PLUGIN_ID })])).toBe(
+      true,
+    );
+    expect(
+      isOutcomesAvailable([
+        makePlugin({ id: OUTCOMES_PLUGIN_ID, status: "error" }),
+      ]),
+    ).toBe(false);
+    expect(isOutcomesAvailable([])).toBe(false);
   });
 
   it("gives the built-in Docs row no install link even while missing", () => {

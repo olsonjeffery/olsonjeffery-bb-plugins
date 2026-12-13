@@ -43,6 +43,7 @@ import {
   joinedPromptText,
   MAX_DEFAULT_USER_MESSAGE,
   MAX_NAME,
+  MAX_OUTCOME_IDS_PER_PERSONA,
   MAX_PROMPT_TEXT,
   pickEmoji,
   promptPreview,
@@ -68,6 +69,9 @@ interface DraftFields {
   reasoningLevel: ReasoningLevel | null;
   projectId: string; // NO_PROJECT sentinel or a real project id
   defaultUserMessage: string;
+  // The Outcomes plugin Outcomes this persona attaches to each chat it
+  // starts, in pick order.
+  outcomeIds: string[];
 }
 
 type PersonaPatch = Partial<{
@@ -79,6 +83,7 @@ type PersonaPatch = Partial<{
   reasoningLevel: ReasoningLevel | null;
   projectId: string | null;
   defaultUserMessage: string;
+  outcomeIds: string[];
 }>;
 
 /** Only the fields that changed since `base`, plus the baseline they leave behind. */
@@ -124,6 +129,10 @@ function diffDraft(
     patch.defaultUserMessage = trimmedDefaultUserMessage;
     nextBase.defaultUserMessage = trimmedDefaultUserMessage;
   }
+  if (current.outcomeIds.join("\u0000") !== base.outcomeIds.join("\u0000")) {
+    patch.outcomeIds = [...current.outcomeIds];
+    nextBase.outcomeIds = [...current.outcomeIds];
+  }
   if (Object.keys(patch).length === 0) return null;
   return { patch, nextBase };
 }
@@ -136,13 +145,20 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
   // existing values arrive together instead of in a waterfall. Plugin health
   // rides along so the + Add split button knows which source pickers exist,
   // and the persona's chat list rides along for the Chats section.
-  const { data, error, reload } = useQuery(
+  const {
+    data,
+    error,
+    reload,
+  } = useQuery(
     () =>
       Promise.all([
         rpc.call("listOptions", null),
         rpc.call("getPersona", { personaId }),
         rpc.call("getPluginHealth", null),
         rpc.call("listChats", { personaId }),
+        // The Outcomes library for the Outcome dropdown; empty when the
+        // Outcomes plugin is absent, so the control simply offers no choice.
+        rpc.call("listOutcomeOptions", null),
       ]),
     `editor:${personaId}`,
   );
@@ -155,6 +171,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
   const [reasoningLevel, setReasoningLevel] = useState<ReasoningLevel | null>(null);
   const [projectId, setProjectId] = useState(NO_PROJECT);
   const [defaultUserMessage, setDefaultUserMessage] = useState("");
+  const [outcomeIds, setOutcomeIds] = useState<string[]>([]);
   const [isSeeded, setIsSeeded] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -183,6 +200,11 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
   const health = data?.[2] ?? null;
   const chats = data?.[3]?.chats ?? [];
   const archivedChats = data?.[3]?.archivedChats ?? [];
+  const outcomeOptions = data?.[4]?.outcomes ?? [];
+  // The Outcome dropdown's open state: a plain positioned menu like the + Add
+  // dropdown, owning its own outside-click/Escape dismissal.
+  const [outcomeMenuOpen, setOutcomeMenuOpen] = useState(false);
+  const outcomeMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Same one-plugin rule the server-side source RPCs gate on; the menu only
   // offers a picker whose plugin is actually there. Floating Notes missing
@@ -228,6 +250,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
     reasoningLevel,
     projectId,
     defaultUserMessage,
+    outcomeIds,
   });
   draftRef.current = {
     name,
@@ -238,6 +261,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
     reasoningLevel,
     projectId,
     defaultUserMessage,
+    outcomeIds,
   };
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -312,6 +336,8 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
     setReasoningLevel(persona.reasoningLevel);
     setProjectId(persona.projectId ?? NO_PROJECT);
     setDefaultUserMessage(persona.defaultUserMessage);
+    // Tolerant of an older wire row that predates the outcome list.
+    setOutcomeIds(persona.outcomeIds ?? []);
     // The real baseline: what the server has, not the provider fallback
     // above. That fallback still needs to autosave once seeding lands.
     savedRef.current = {
@@ -323,6 +349,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
       reasoningLevel: persona.reasoningLevel,
       projectId: persona.projectId ?? NO_PROJECT,
       defaultUserMessage: persona.defaultUserMessage,
+      outcomeIds: persona.outcomeIds ?? [],
     };
     setIsSeeded(true);
   }, [options, persona, isSeeded]);
@@ -371,7 +398,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSeeded, name, emoji, color, providerId, model, reasoningLevel, projectId, defaultUserMessage]);
+  }, [isSeeded, name, emoji, color, providerId, model, reasoningLevel, projectId, defaultUserMessage, outcomeIds]);
 
   // A user hitting Cmd-W (or Alt-Tab, etc.) moments after typing must not
   // lose that keystroke, so flush on both unmount and window blur — blur
@@ -385,16 +412,22 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The + Add dropdown is a plain positioned menu, so it owns its own
-  // dismissal: any pointer-down outside it, or Escape, closes it.
+  // The Outcome dropdown is a plain positioned menu too (outside-click and
+  // Escape dismiss it, like the + Add menu), so its dismissal rides the same
+  // effect.
   useEffect(() => {
-    if (!addMenuOpen) return;
+    if (!addMenuOpen && !outcomeMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (addMenuRef.current?.contains(event.target as Node)) return;
+      const target = event.target as Node;
+      if (addMenuRef.current?.contains(target)) return;
+      if (outcomeMenuRef.current?.contains(target)) return;
       setAddMenuOpen(false);
+      setOutcomeMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAddMenuOpen(false);
+      if (event.key !== "Escape") return;
+      setAddMenuOpen(false);
+      setOutcomeMenuOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -402,7 +435,7 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [addMenuOpen]);
+  }, [addMenuOpen, outcomeMenuOpen]);
 
   if (error !== null) {
     return <p className="text-sm text-destructive">{error}</p>;
@@ -1002,6 +1035,110 @@ export function PersonaEditor({ personaId }: { personaId: string }) {
             </p>
           </div>
         ) : null}
+
+        <div className="space-y-2">
+          <span className="text-sm font-medium">Outcomes</span>
+          <div ref={outcomeMenuRef} className="relative">
+            <button
+              type="button"
+              id="persona-outcome"
+              aria-label="Attach Outcomes"
+              aria-haspopup="menu"
+              aria-expanded={outcomeMenuOpen}
+              disabled={outcomeOptions.length === 0}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-transparent px-3 py-2 text-sm hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={() => setOutcomeMenuOpen((open) => !open)}
+            >
+              <span className="min-w-0 truncate">
+                {outcomeOptions.length === 0
+                  ? "No outcomes available"
+                  : outcomeIds.length === 0
+                    ? "No Outcomes"
+                    : `${outcomeIds.length} outcome${outcomeIds.length === 1 ? "" : "s"} attached`}
+              </span>
+              <Icon name="ChevronDown" aria-hidden className="size-4 shrink-0" />
+            </button>
+            {outcomeMenuOpen ? (
+              <div
+                role="menu"
+                aria-label="Attached Outcomes"
+                className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-md border border-border bg-background py-1 shadow-sm"
+              >
+                {outcomeOptions.map((outcome) => {
+                  const checked = outcomeIds.includes(outcome.id);
+                  return (
+                    <button
+                      key={outcome.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={checked}
+                      className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-state-hover"
+                      onClick={() =>
+                        setOutcomeIds((ids) =>
+                          checked
+                            ? ids.filter((id) => id !== outcome.id)
+                            : ids.length >= MAX_OUTCOME_IDS_PER_PERSONA
+                              ? ids
+                              : [...ids, outcome.id],
+                        )
+                      }
+                    >
+                      <span
+                        aria-hidden
+                        className={
+                          checked
+                            ? "flex size-4 shrink-0 items-center justify-center rounded border border-primary bg-primary text-background"
+                            : "size-4 shrink-0 rounded border border-border"
+                        }
+                      >
+                        {checked ? <Icon name="Check" aria-hidden className="size-3" /> : null}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{outcome.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+          {outcomeIds.length > 0 ? (
+            <ul className="divide-y divide-border rounded-lg border border-border">
+              {outcomeIds.map((id) => {
+                const outcome = outcomeOptions.find((entry) => entry.id === id);
+                return (
+                  <li key={id} className="flex items-center gap-2 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-sm">
+                      {outcome?.name ?? `Outcome ${id}`}
+                    </span>
+                    {outcome === undefined ? (
+                      <span className="shrink-0 text-xs text-amber-600 dark:text-amber-400">
+                        unavailable
+                      </span>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive"
+                      aria-label={`Detach outcome: ${outcome?.name ?? id}`}
+                      onClick={() =>
+                        setOutcomeIds((ids) => ids.filter((entry) => entry !== id))
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          <p className="text-xs text-muted-foreground">
+            Attaches these Outcomes to every chat this persona starts.
+            Attaching only arms their triggers — an Outcome never runs
+            immediately; each trigger fires only when its own definition says
+            it should. Needs the Outcomes plugin; a chat bound while Outcomes
+            is missing simply has nothing attached.
+          </p>
+        </div>
       </div>
 
       <div className="flex items-center gap-2">

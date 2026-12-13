@@ -161,6 +161,25 @@ export function isDocsAvailable(
 }
 
 /**
+ * The installed-plugin id of the Outcomes plugin — the same id bb-plugin-lrq
+ * reads outcomes under, and the one its RPCs register on.
+ */
+export const OUTCOMES_PLUGIN_ID = "outcomes";
+
+/**
+ * Whether the Outcomes plugin is available, for server-side callers that
+ * already hold a plugins list: the persona Outcome picker lists through it,
+ * and the dispatch binding attaches through it.
+ */
+export function isOutcomesAvailable(
+  plugins: readonly InstalledPluginSummary[],
+): boolean {
+  return isAvailable(
+    plugins.find((plugin) => plugin.id === OUTCOMES_PLUGIN_ID),
+  );
+}
+
+/**
  * True when a plugin row describes a usable plugin: present, enabled, and
  * not in a hard-failure status. Plugin rows are untrusted input, so an
  * unknown status counts as available rather than crashing the health read.
@@ -237,6 +256,14 @@ export function pluginHealth(
     installUrl: null,
     plugin: plugins.find((plugin) => plugin.id === DOCS_PLUGIN_ID),
   });
+  // Outcomes is a full plugin with its own decision-model prerequisites, so
+  // the row carries no install link either — a red X just says it's missing.
+  const outcomes = toToolHealth({
+    id: OUTCOMES_PLUGIN_ID,
+    label: "Outcomes",
+    installUrl: null,
+    plugin: plugins.find((plugin) => plugin.id === OUTCOMES_PLUGIN_ID),
+  });
   const self = plugins.find(
     (plugin) => selfId !== undefined && plugin.id === selfId,
   );
@@ -244,7 +271,7 @@ export function pluginHealth(
     floatingNotesAvailable: floatingNotes.available,
     threadTagsAvailable: threadTags.available,
     docsAvailable: docs.available,
-    tools: [floatingNotes, threadTags, docs],
+    tools: [floatingNotes, threadTags, docs, outcomes],
     self: {
       version: self?.version ?? null,
       source: self?.source ?? null,
