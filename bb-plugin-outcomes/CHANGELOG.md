@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+- The composer "+" menu carries **one** entry now — **"Attach Outcome"** —
+  replacing both "Attach Outcome to this Thread" and "Run an Outcome
+  (standalone)" (the duplicate showed in every chatbox and the orchestrator's
+  composer). In a thread composer it attaches to that thread; in the
+  orchestrator's composer there is no thread yet, so the modal falls through
+  to a standalone run. The orchestrator's panel action is likewise named
+  "Attach Outcome".
+
 ## 0.4.0
 
 - **"Attach Outcome to this Thread"** replaces the thread-facing "Run Outcome"

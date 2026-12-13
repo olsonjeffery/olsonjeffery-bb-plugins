@@ -84,11 +84,13 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor
   (definition, pre-actions + routing, triggers, constraints with slot/side-effect
   editors), and the runs ledger.
-- **"Attach Outcome to this Thread" surfaces** (independent of the sidebar's
-  thread list, so they survive Spools and other list replacements): the
-  thread composer's **"+" menu** row, a **per-message timeline action**, a
-  **header button** in the open thread chat, and the **⋯ menu dropdown** on
-  the surfaces that draw bb's thread actions menu. Attaching arms the
+- **"Attach Outcome" surfaces** (independent of the sidebar's thread list, so
+  they survive Spools and other list replacements): the composer's **"+"
+  menu** row — one entry, "Attach Outcome", in every chatbox and the
+  orchestrator's composer — plus a **per-message timeline action**, a
+  **header button** in the open thread chat, the **⋯ menu dropdown** on the
+  surfaces that draw bb's thread actions menu, and the orchestrator's panel
+  action. Attaching arms the
   Outcome's triggers on that thread: the trigger system fires only Outcomes
   attached to the thread (global "Auto-triggers enabled" stays the master
   switch). Each surface opens the run modal — the picker step first when no
@@ -97,9 +99,9 @@ bb outcomes status [--json]               # trigger-system state (settings)
   enabled only when everything required is present. The modal
   (`OutcomeRunModal`) and picker (`OutcomePicker`) are exported for other
   plugins that want Outcomes inside their surfaces.
-- **Standalone runs** keep the "run" language: the New Thread orchestrator's
-  panel action and composer row ("Run an Outcome"), and the dashboard rail's
-  ▶ Run — one-shot executions with no thread to attach to.
+- In the orchestrator (no thread yet) the modal falls through to a standalone
+  run, titled "Run an Outcome"; the dashboard rail's ▶ Run is the same
+  one-shot.
 - `bb outcomes attach <outcomeId> --thread <threadId>`, `bb outcomes detach …`,
   and `bb outcomes attached [threadId]` manage the armed triggers from the CLI.
 - **Auto-triggers** are OFF by default; enable "Auto-triggers enabled" in the

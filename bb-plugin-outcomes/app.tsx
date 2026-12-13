@@ -238,25 +238,14 @@ export default definePluginApp((app) => {
     plusMenu: [
       {
         id: "attach-outcome",
-        label: "Attach Outcome to this Thread",
+        label: "Attach Outcome",
         icon: "Target",
         description: "Arm the Outcome's triggers on this thread (it runs when they match)",
-        disabled: (composer) => composer.scope.kind === "new-thread",
         run({ composer }) {
           const scope = composer.scope;
           const threadId =
             scope.kind === "thread" || scope.kind === "queued-message" ? scope.threadId : null;
           requestRun({ outcomeId: null, outcomeName: "", threadId });
-        },
-      },
-      {
-        id: "run-outcome-standalone",
-        label: "Run an Outcome (standalone)",
-        icon: "Target",
-        description: "Run an Outcome once, without a thread (spawn effects create threads)",
-        run({ composer }) {
-          void composer;
-          requestRun({ outcomeId: null, outcomeName: "", threadId: null });
         },
       },
     ],
@@ -294,12 +283,12 @@ export default definePluginApp((app) => {
     },
   });
 
-  // The New Thread orchestrator's action: a panel tab that runs an Outcome
-  // standalone — pick, fill, execute (spawn side effects create the threads).
-  // There is no thread to attach to here, so the language stays "run".
+  // The New Thread orchestrator's action: a panel tab with the same picker —
+  // pick, fill, execute (spawn side effects create the threads). There is no
+  // thread to attach to here, so the modal falls through to a standalone run.
   app.slots.experimental_newThreadPanelAction({
-    id: "run-outcome",
-    title: "Run an Outcome",
+    id: "attach-outcome",
+    title: "Attach Outcome",
     icon: "Target",
     component: () => <OutcomeRunnerPanel />,
   });

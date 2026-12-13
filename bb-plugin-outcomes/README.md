@@ -56,9 +56,11 @@ downstream plugins through the `pluginRpc` seam.
   its "Execute Outcome Now" button remains the one-shot run. The modal
   (`OutcomeRunModal`) and the picker (`OutcomePicker`) are exported for other
   plugins to embed.
-- **Standalone runs** keep the "run" language — the New Thread orchestrator's
-  panel action and composer row ("Run an Outcome"), and the dashboard rail's
-  ▶ Run — one-shot executions with no thread to attach to.
+- The composer "+" menu carries one entry — **"Attach Outcome"** — in every
+  chatbox and the orchestrator's composer (in the orchestrator there is no
+  thread yet, so the modal falls through to a standalone run). The
+  orchestrator's panel action is likewise "Attach Outcome". The dashboard
+  rail's ▶ Run stays a standalone one-shot.
 - **`bb outcomes`** CLI: `list`, `show`, `run [--thread] [--fill]`, `runs`,
   `status`.
 
