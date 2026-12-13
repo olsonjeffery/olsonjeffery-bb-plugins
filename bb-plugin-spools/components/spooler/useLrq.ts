@@ -386,7 +386,11 @@ export function useLrqQueueState(
 
   useEffect(() => {
     if (!active || !sdk?.threads?.experimental_listPluginMetadata) return;
-    const ids = stateSignature.split("\u0000").filter(Boolean);
+    // The ids come from the thread list itself — the signature above is only
+    // this effect's key (it changes when any thread's state moves), never a
+    // source of ids: its entries are composite `id:updatedAt:...` strings,
+    // and sending those as threadIds would fetch nothing.
+    const ids = threads.map((thread) => thread.id);
     if (ids.length === 0) {
       setRows(new Map());
       return;
@@ -425,7 +429,7 @@ export function useLrqQueueState(
       }
     })();
     return () => controller.abort();
-  }, [active, sdk, stateSignature, version, rosterSignature]);
+  }, [active, sdk, threads, stateSignature, version, rosterSignature]);
 
   // The live floor: while the LRQ view shows, BOTH reads re-run on a timer
   // even when nothing above changed. A park whose channel publish was missed

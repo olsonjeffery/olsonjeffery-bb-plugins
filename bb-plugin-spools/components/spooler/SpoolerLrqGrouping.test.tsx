@@ -82,11 +82,10 @@ function sdkFakes(lrqAvailable: boolean) {
           args.pluginId === "lrq"
             ? lrqMetadataThreads.filter((row) => {
                 if (!args.threadIds) return true;
-                // The hook's ids carry the thread's state signature
-                // (`id:updatedAt:indicator:unread`); the id is the prefix.
-                return args.threadIds.some(
-                  (signature) => signature.split(":")[0] === row.threadId,
-                );
+                // The ids must be REAL thread ids — a composite state
+                // signature (`id:updatedAt:...`) leaking into the request
+                // is exactly the 0.17.3 bug that emptied every bucket.
+                return args.threadIds.includes(row.threadId);
               })
             : [],
       }),
