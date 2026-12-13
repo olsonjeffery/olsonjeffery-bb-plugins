@@ -47,6 +47,7 @@ import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
 import SidebarLeftIcon from "@hugeicons/core-free-icons/SidebarLeftIcon";
 import SlidersHorizontalIcon from "@hugeicons/core-free-icons/SlidersHorizontalIcon";
 import SpoolIconPackage from "@hugeicons/core-free-icons/SpoolIcon";
+import BucketIcon from "@hugeicons/core-free-icons/BucketIcon";
 import SourceCodeIcon from "@hugeicons/core-free-icons/SourceCodeIcon";
 import Target02Icon from "@hugeicons/core-free-icons/Target02Icon";
 import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
@@ -156,6 +157,9 @@ const CORE_ICON_MAP = {
   AlertTriangle: Alert02Icon,
   Archive: Archive03Icon,
   Ban: BanIcon,
+  // The bucket glyph: an LRQ's own container — a queue bucket, not the
+  // thread-stack spool glyph.
+  Bucket: BucketIcon,
   Bot: BotIcon,
   Bug: Bug01Icon,
   Check: Tick02Icon,

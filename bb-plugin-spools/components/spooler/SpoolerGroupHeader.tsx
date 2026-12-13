@@ -48,8 +48,9 @@ interface HeaderProps {
   /** Sections mode: the stored icon value for this section (builtin or a
    *  literal pasted glyph); null renders an empty rail. */
   railIcon?: string | null;
-  /** LRQ mode: the bucket's LRQ — its color paints a dot in the rail and
-   *  the resource line joins the caption as a quiet suffix. */
+  /** LRQ mode: the bucket's LRQ — its color rides under the queue-bucket
+   *  glyph in the rail and the resource line joins the caption as a quiet
+   *  suffix. */
   lrq?: { color: string | null; resource: string | null; name: string } | null;
   /** Drag-to-reorder affordance; only project grouping supplies these. */
   drag?: {
@@ -112,12 +113,16 @@ export function GroupHeader({
         />
         <span className="spooler-group-rail" aria-hidden="true">
           {lrq ? (
-            // The LRQ's color rides as a dot (the bucket's identity, the way
-            // a section's icon does); unknown color reads as a quiet dot.
-            <span
-              className="spooler-lrq-dot"
-              style={lrq.color ? { background: lrq.color } : undefined}
-            />
+            // The LRQ's own glyph — a queue bucket, never the spool stack —
+            // with the LRQ's color riding beneath it (a colorless LRQ shows
+            // the glyph alone).
+            <span className="spooler-lrq-rail" title={lrq.name}>
+              <Icon name="Bucket" className="spooler-lrq-rail-glyph" />
+              <span
+                className="spooler-lrq-dot"
+                style={lrq.color ? { background: lrq.color } : undefined}
+              />
+            </span>
           ) : titleRight && railIcon ? (
             <SectionIconGlyph raw={railIcon} className="spooler-group-rail-glyph" />
           ) : titleRight ? (

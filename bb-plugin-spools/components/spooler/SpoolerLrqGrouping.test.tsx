@@ -271,6 +271,20 @@ describe("Group By LRQ", () => {
     fireEvent.click(button);
     await waitFor(() => expect(slot.container.querySelector(".spooler-lrq-dot")).not.toBeNull());
 
+    // The bucket's identity is the queue-bucket glyph — an LRQ is a queue,
+    // NOT a spool: no spool glyph anywhere in an LRQ bucket header.
+    const lrqSection = await waitFor(() => {
+      const found = Array.from(
+        slot.container.querySelectorAll(".spooler-group"),
+      ).find((group) => group.getAttribute("aria-label") === "Local Ollama");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(
+      lrqSection.querySelector('.spooler-group-toggle [data-icon="Bucket"]'),
+    ).not.toBeNull();
+    expect(lrqSection.querySelector('[data-icon="Spool"]')).toBeNull();
+
     const captions = Array.from(
       slot.container.querySelectorAll(".spooler-group"),
     ).map((node) => ({

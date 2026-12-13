@@ -1479,11 +1479,32 @@ a.spooler-row-main:hover {
   box-shadow: inset 2px 0 0 var(--success);
 }
 
+.spooler-lrq-rail {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+}
+
+.spooler-lrq-rail-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.spooler-lrq-rail-glyph [data-icon-root] {
+  width: 14px;
+  height: 14px;
+}
+
 .spooler-lrq-dot {
   display: inline-block;
   flex: none;
-  width: 9px;
-  height: 9px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--subtle-foreground, var(--muted-foreground));
 }

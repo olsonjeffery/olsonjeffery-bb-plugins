@@ -4,6 +4,18 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.5 — 2026-12-13
+
+### Changed
+- **Group By LRQ's buckets no longer read as Spools.** The LRQ bucket
+  derivation handed its groups the `Spool` glyph, so a queue's header drew
+  the thread-stack spool icon — the wrong metaphor for a Linear Resource
+  Queue. Every LRQ bucket (and the fallback bucket for an LRQ whose roster
+  entry went missing) now carries a **queue-bucket glyph**, with the LRQ's
+  own color riding beneath it in the caption rail; colorless LRQs show the
+  glyph alone. A test guards the swap: no spool glyph in an LRQ bucket
+  header, ever.
+
 ## 0.17.3 — 2026-12-13
 
 ### Fixed

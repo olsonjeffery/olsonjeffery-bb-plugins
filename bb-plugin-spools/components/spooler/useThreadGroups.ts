@@ -751,7 +751,7 @@ export function useThreadGroups(args: {
           assembleGroup(
             `lrq:${bucket.id}`,
             bucket.name,
-            "Spool",
+            "Bucket",
             list,
             null,
             null,
@@ -767,7 +767,7 @@ export function useThreadGroups(args: {
           return ia.index - ib.index;
         });
         ordered.push(
-          assembleGroup(`lrq:${lrqId}`, "LRQ", "Spool", list, null, null, {
+          assembleGroup(`lrq:${lrqId}`, "LRQ", "Bucket", list, null, null, {
             lrqId,
           }),
         );

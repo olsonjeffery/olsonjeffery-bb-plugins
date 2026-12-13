@@ -189,7 +189,8 @@ collapsed and expanded, so the outer row never duplicates the panel:
 
 - **Grouping modes**: time, project, section, or **LRQ** (the fourth appears
   only while bb-plugin-lrq is installed and enabled). Group By LRQ lists every
-  parked thread in its LRQ's own bucket — the LRQ's name, color dot and
+  parked thread in its LRQ's own bucket — the LRQ's name, a queue-bucket
+  glyph with the LRQ's color riding beneath it, and the
   resource line in the collapsible header, rows in the queue's order (the top
   pool first, tinted with the running tone as the queue's working set) — and
   one **Non-LRQ Threads** bucket rides at the bottom, above the Settled shelf.
