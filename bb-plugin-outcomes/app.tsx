@@ -8,7 +8,7 @@
 // embeddable run modal (fill-in-the-blanks, Execute Outcome Now) through
 // the app-wide overlay.
 
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -28,7 +28,7 @@ const PANEL_PATH = "outcomes";
 
 type View =
   | { view: "library" }
-  | { view: "edit"; id: string | null } // null = new draft
+  | { view: "edit"; id: string | null; newNonce: number } // id null = new draft
   | { view: "runs" };
 
 function Dashboard({ subPath }: PluginNavPanelProps) {
@@ -44,6 +44,18 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
   // "<id>" = editing, "runs" = the runs ledger.
   const view = parseRoute(subPath);
   const goTo = (path: string) => navigate.toPluginPanel(PANEL_PATH, { subPath: path });
+
+  // "New" while already on a draft must still hand the editor a BLANK form:
+  // the nonce rides the subPath ("new#2") so every click is a fresh route,
+  // the editor remounts, and the previous draft's fields are gone. The ref
+  // keeps the counter current — a stale render's closure must not re-issue
+  // the same route — and the parsed route's nonce keeps the editor's key
+  // current across deep links and remounts.
+  const newNonceRef = useRef(0);
+  const startNew = () => {
+    newNonceRef.current += 1;
+    navigate.toPluginPanel(PANEL_PATH, { subPath: `new#${newNonceRef.current}` });
+  };
 
   const onSaved = (id: string) => {
     list.reload();
@@ -62,6 +74,7 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
   } else if (view.view === "edit") {
     content = (
       <OutcomeEditorById
+        key={view.id ?? `new:${view.newNonce}`}
         id={view.id}
         entries={entries.data ?? []}
         rpc={rpc}
@@ -97,7 +110,7 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
             outcomes={list.data ?? []}
             selectedId={view.view === "edit" ? view.id : null}
             onSelect={(id) => goTo(id)}
-            onNew={() => goTo("new")}
+            onNew={startNew}
             onRun={(outcome) =>
               requestRun({ outcomeId: outcome.id, outcomeName: outcome.name, threadId: null })
             }
@@ -151,8 +164,10 @@ function OutcomeEditorById({
 function parseRoute(subPath: string): View {
   const decoded = subPath === "" ? "" : decodeURIComponent(subPath);
   if (decoded === "runs") return { view: "runs" };
-  if (decoded === "" || decoded === "new") return { view: "edit", id: null };
-  return { view: "edit", id: decoded };
+  if (decoded === "" || decoded === "new") return { view: "edit", id: null, newNonce: 1 };
+  const newMatch = /^new#(\d+)$/.exec(decoded);
+  if (newMatch !== null) return { view: "edit", id: null, newNonce: Number(newMatch[1]) };
+  return { view: "edit", id: decoded, newNonce: 0 };
 }
 
 interface RunnableOutcome {

@@ -179,13 +179,13 @@ export default async function plugin(bb: BbPluginApi) {
     const rows = await jsonKv.list(OUTCOME_KEY);
     return rows.map((row) => row.value as Outcome).sort((a, b) => a.name.localeCompare(b.name));
   };
-  const saveOutcome = async (input: OutcomeInput): Promise<string> => {
+  const saveOutcome = async (input: OutcomeInput): Promise<Outcome> => {
     const now = Date.now();
     const existing = await readOutcome(input.id);
     const outcome = normalizeOutcome(input, now, existing?.createdAt);
     await jsonKv.set(`${OUTCOME_KEY}${outcome.id}`, outcome);
     bb.log.info(`saved outcome ${outcome.id} ("${outcome.name}")`);
-    return outcome.id;
+    return outcome;
   };
   const deleteOutcome = async (id: string): Promise<boolean> => {
     const existing = await readOutcome(id);
@@ -698,8 +698,8 @@ export default async function plugin(bb: BbPluginApi) {
     async saveOutcome({ outcome: raw }) {
       if (!isJsonObject(raw)) throw new OutcomeError("The outcome must be a JSON object.");
       const input = raw as unknown as OutcomeInput;
-      const id = await saveOutcome(input);
-      return { id };
+      const outcome = await saveOutcome(input);
+      return { id: outcome.id, outcome };
     },
 
     async deleteOutcome({ id }) {

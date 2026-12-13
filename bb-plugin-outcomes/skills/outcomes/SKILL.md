@@ -100,7 +100,11 @@ bb outcomes status [--json]               # trigger-system state (settings)
 
 - **Outcomes dashboard** (sidebar panel): the library rail, the editor
   (definition, pre-actions + routing, triggers, constraints with slot/side-effect
-  editors), and the runs ledger.
+  editors), and the runs ledger. The editor autosaves: field edits debounce
+  into `saveOutcome` calls (600ms), flushing on unmount and window blur, with
+  a Saving…/Saved ✓ indicator in the header; the Save button stays as an
+  explicit flush. The rail's New button always hands the editor a blank
+  draft, even while another Outcome is open.
 - **"Attach Outcome" surface** — one place only: the **⋯ actions menu** at
   the top of the thread chat (and the same entry in the thread row menus),
   plus the orchestrator's panel action. Attaching arms the

@@ -1,9 +1,12 @@
 // OutcomeEditor.tsx — the Outcome editor: definition, pre-actions with
 // routing, trigger rules, answer constraints with slots and side effects.
-// The editor autosaves nothing; Save validates server-side and reports
-// the first failure verbatim.
+// The editor autosaves: every field change debounces (600ms) into a
+// `saveOutcome` call, with the pending tail flushed on unmount and window
+// blur (the Personas plugin's editor pattern). A save that lands advances
+// the baseline; the Save button flushes immediately for anyone who wants
+// the certainty. Validation failures report verbatim.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { Label } from "@/components/ui/label.js";
@@ -18,9 +21,12 @@ import {
 } from "@/components/ui/dialog.js";
 import { Textarea } from "@/components/ui/textarea.js";
 import { PRE_ACTION_LABELS, TRIGGER_LABELS, type PreActionKind, type SideEffect } from "@/outcomes.js";
-import { rpcErrorMessage, useOutcomesQuery, useOutcomesRpc, type OutcomesRpc } from "@/components/use-outcomes.js";
+import { useOutcomesQuery, useOutcomesRpc, type OutcomesRpc } from "@/components/use-outcomes.js";
+import { useAutosave, useAutosaveDebounce, type SaveStatus } from "@/components/use-autosave.js";
 import {
   TRIGGER_OPTIONS,
+  constraintsForKind,
+  newDraft,
   newPreAction,
   newSideEffect,
   newTrigger,
@@ -33,6 +39,12 @@ import {
 import type { DmqlEntrySummary } from "@/contract.js";
 
 interface OutcomeEditorProps {
+  /**
+   * The stored Outcome, or null for a fresh draft. Every draft (stored or
+   * not) carries a stable id up front, so autosave can persist it before
+   * the first explicit save — the "New" button's blank form is a real, new
+   * draft either way.
+   */
   stored: EditorOutcome | null;
   entries: DmqlEntrySummary[];
   rpc: OutcomesRpc;
@@ -42,13 +54,22 @@ interface OutcomeEditorProps {
 }
 
 export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: OutcomeEditorProps) {
+  // A fresh draft mints its id here so the first autosave persists the same
+  // row the later navigation lands on.
   const [draft, setDraft] = useState<EditorOutcome>(
-    stored ?? { id: randomId("oc"), name: "", description: "", icon: "Target", enabled: false, dmqlEntry: "", preActions: [], triggers: [], constraints: blankConstraints("noul") },
+    stored ?? newDraft("", "noul"),
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The autosave baseline: what the server last confirmed. null until the
+  // first save lands (or while going away), so nothing re-saves until there
+  // is a stored view to diff against.
+  const savedRef = useRef<EditorOutcome | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
   const selectedEntry = entries.find((entry) => entry.uniqueName === draft.dmqlEntry) ?? null;
   // The persona and LRQ dropdowns: loaded once, empty when their plugins
   // are absent (the spawn side effect then shows no picker).
@@ -57,17 +78,83 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
 
   const patch = (next: Partial<EditorOutcome>) => setDraft((current) => ({ ...current, ...next }));
 
+  /** The wire Outcome shape: the editor-only pre-action fields (id, label,
+   * routing) collapse back into the model's wire shape. */
+  function wireOutcome(source: EditorOutcome): Record<string, unknown> {
+    const { id, name, description, icon, enabled, dmqlEntry, preActions, triggers, constraints } = source;
+    return {
+      id,
+      name,
+      description,
+      icon,
+      enabled,
+      dmqlEntry,
+      preActions: preActions.map((action) => {
+        const { id: _id, label, routing, ...rest } = action;
+        return {
+          ...rest,
+          ...(label === undefined ? {} : { label }),
+          routing: routing.type === "gap" ? { type: "gap", gapName: routing.gapName } : { type: "state" },
+        };
+      }),
+      triggers,
+      constraints,
+    };
+  }
+
+  /** The fields the autosave diff compares — everything the form edits,
+   * minus the server-owned timestamps the stored blob carries. */
+  function storedOutcome(source: EditorOutcome): Record<string, unknown> {
+    const { createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = source;
+    return rest;
+  }
+
+  /** Autosave's persist body: sends whatever changed since the last
+   * confirmed save. Gated until the form holds enough for the server's
+   * first checks (a name and a picked DMQL entry), so an untouched blank
+   * draft never spawns a failing round trip; a shape the server would
+   * refuse (e.g. a choice question with no choice slots yet) surfaces the
+   * error verbatim and retries on the next edit, never loops. */
+  async function persistDraft(): Promise<void> {
+    const base = savedRef.current;
+    const current = draftRef.current;
+    if (base === null) {
+      if (current.name.trim() === "" || current.dmqlEntry === "") return;
+    } else if (JSON.stringify(storedOutcome(base)) === JSON.stringify(storedOutcome(current))) {
+      return; // nothing changed since the last confirmed save
+    }
+    try {
+      const response = await rpc.call("saveOutcome", { outcome: wireOutcome(current) });
+      // The server trims and normalizes (name, description, icon); record
+      // the stored blob as the baseline so the next diff compares like-for-like
+      // and a save that lands does not re-fire.
+      savedRef.current = response.outcome as EditorOutcome;
+      setError(null);
+      onSaved(response.id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      throw cause;
+    }
+  }
+
+  const autosave = useAutosave(persistDraft, false);
+  useAutosaveDebounce(autosave, [draft], false);
+
+  // If the parent swapped the underlying record (a different Outcome at the
+  // same route), reseed the form from the new one.
+  useEffect(() => {
+    if (stored === null) return;
+    setDraft(stored);
+    savedRef.current = stored;
+  }, [stored]);
+
   async function save() {
     setSaving(true);
     setError(null);
     try {
-      const body = {
-        ...draft,
-        preActions: draft.preActions,
-        triggers: draft.triggers,
-        constraints: draft.constraints,
-      } as unknown as Record<string, unknown>;
-      const response = await rpc.call("saveOutcome", { outcome: body });
+      const response = await rpc.call("saveOutcome", { outcome: wireOutcome(draftRef.current) });
+      savedRef.current = response.outcome as EditorOutcome;
+      autosave.cancel(); // this save already landed; drop any pending debounce
       onSaved(response.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -79,6 +166,9 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   async function remove() {
     if (stored === null) return;
     setDeleteOpen(false);
+    // Deleting discards any pending edits: the unmount flush must arrive at
+    // a no-op instead of saving into the deleted row.
+    autosave.cancel();
     setDeleting(true);
     setError(null);
     try {
@@ -101,7 +191,8 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
             A decision-model micro-orchestration: pre-actions → question → constraints → side effects.
           </p>
         </div>
-        <div className="flex shrink-0 gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          <SaveStatusIndicator status={autosave.status} />
           {stored !== null && (
             <Button
               variant="ghost"
@@ -288,38 +379,25 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   );
 }
 
-function blankConstraints(kind: "noul" | "choice" | "score"): EditorConstraints {
-  if (kind === "noul") {
-    return {
-      kind,
-      confidenceThreshold: 0.6,
-      successSlot: { id: randomId("slot"), label: "Success (confident yes)", sideEffects: [] },
-      failureSlot: { id: randomId("slot"), label: "Failure (confident no)", sideEffects: [] },
-      belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
-    };
-  }
-  if (kind === "choice") {
-    return {
-      kind,
-      confidenceThreshold: 0.6,
-      choiceSlots: [],
-      belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
-    };
-  }
-  return {
-    kind,
-    confidenceThreshold: 0.6,
-    pointSlots: [],
-    belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
-  };
-}
+// ---- Save status -----------------------------------------------------------
 
-/** Re-key the constraints when the picked DMQL entry's kind changes. */
-function constraintsForKind(kind: "noul" | "choice" | "score", current: EditorConstraints): EditorConstraints {
-  if (current.kind === kind) return current;
-  const fresh = blankConstraints(kind);
-  // Keep the below-threshold side effects when the shape allows.
-  return { ...fresh, confidenceThreshold: current.confidenceThreshold };
+/** The header's autosave indicator: quiet while idle, legible otherwise. */
+function SaveStatusIndicator({ status }: { status: SaveStatus }) {
+  if (status === "idle") return null;
+  return (
+    <span aria-live="polite" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      {status === "saving" ? (
+        <>
+          <span aria-hidden className="inline-block size-3 animate-spin rounded-full border border-current border-t-transparent" />
+          Saving…
+        </>
+      ) : status === "saved" ? (
+        "Saved ✓"
+      ) : (
+        "Save failed — retrying on next edit"
+      )}
+    </span>
+  );
 }
 
 // ---- Pre-action fields -----------------------------------------------------

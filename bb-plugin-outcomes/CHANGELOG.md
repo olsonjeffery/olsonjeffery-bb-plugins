@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0 — 2026-12-13
+
+- **The New button actually starts a new Outcome.** It used to navigate to
+  the "new" route, which the router already occupied when another Outcome
+  (or a half-typed draft) was open — the editor stayed mounted with the old
+  fields, so nothing looked like it happened and the user had to navigate
+  away and back. Every New click now walks to a fresh route (`new#N`), which
+  remounts the editor onto a blank draft; re-clicking New while already on
+  a draft clears the draft the same way.
+- **The editor autosaves, like the Personas plugin's.** Every field change
+  debounces (600ms) into a `saveOutcome` call, with in-flight saves
+  serialized, the pending tail flushed on unmount and window blur so the
+  last keystroke before navigating away is never lost, and a Saving…/Saved
+  ✓/failed indicator in the editor header. A save that lands adopts the
+  server's stored (trimmed, normalized) blob as its baseline — `saveOutcome`
+  now returns the stored Outcome alongside the id — so a landed save never
+  re-fires. A blank untouched draft never spawns a round trip; a shape the
+  server would refuse surfaces the error verbatim and retries on the next
+  edit. Delete cancels pending autosaves first, so the unmount flush cannot
+  save into the deleted row. The Save button stays as an explicit flush.
+  New frontend test suite (`app.test.tsx`, SDK app test harness) covers the
+  New button, the autosave debounce, the blank-draft gate, and the
+  unmount flush; typecheck, all 79 tests, and the build pass.
+
 ## 0.5.0 — 2026-12-13
 
 - **Composable spawn-continuity side effects.** `Spawn Thread` is no longer

@@ -141,28 +141,7 @@ export function newTrigger(kind: TriggerRule["kind"]): EditorTrigger {
 }
 
 export function newDraft(dmqlEntry: string, kind: "noul" | "choice" | "score"): EditorOutcome {
-  const constraints: EditorConstraints =
-    kind === "noul"
-      ? {
-          kind: "noul",
-          confidenceThreshold: 0.6,
-          successSlot: { ...emptySlot("Success (confident yes)"), sideEffects: [] },
-          failureSlot: { ...emptySlot("Failure (confident no)"), sideEffects: [] },
-          belowThresholdSlot: { ...emptySlot("Below threshold"), sideEffects: [] },
-        }
-      : kind === "choice"
-        ? {
-            kind: "choice",
-            confidenceThreshold: 0.6,
-            choiceSlots: [],
-            belowThresholdSlot: { ...emptySlot("Below threshold"), sideEffects: [] },
-          }
-        : {
-            kind: "score",
-            confidenceThreshold: 0.6,
-            pointSlots: [],
-            belowThresholdSlot: { ...emptySlot("Below threshold"), sideEffects: [] },
-          };
+  const constraints: EditorConstraints = blankConstraints(kind);
   return {
     id: randomId("oc"),
     name: "",
@@ -174,4 +153,39 @@ export function newDraft(dmqlEntry: string, kind: "noul" | "choice" | "score"): 
     triggers: [],
     constraints,
   };
+}
+
+/** A fresh constraint layout for one question kind, with default slots. */
+export function blankConstraints(kind: "noul" | "choice" | "score"): EditorConstraints {
+  if (kind === "noul") {
+    return {
+      kind,
+      confidenceThreshold: 0.6,
+      successSlot: { id: randomId("slot"), label: "Success (confident yes)", sideEffects: [] },
+      failureSlot: { id: randomId("slot"), label: "Failure (confident no)", sideEffects: [] },
+      belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
+    };
+  }
+  if (kind === "choice") {
+    return {
+      kind,
+      confidenceThreshold: 0.6,
+      choiceSlots: [],
+      belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
+    };
+  }
+  return {
+    kind,
+    confidenceThreshold: 0.6,
+    pointSlots: [],
+    belowThresholdSlot: { id: randomId("slot"), label: "Below threshold", sideEffects: [] },
+  };
+}
+
+/** Re-key the constraints when the picked DMQL entry's kind changes. */
+export function constraintsForKind(kind: "noul" | "choice" | "score", current: EditorConstraints): EditorConstraints {
+  if (current.kind === kind) return current;
+  const fresh = blankConstraints(kind);
+  // Keep the confidence threshold across the re-key.
+  return { ...fresh, confidenceThreshold: current.confidenceThreshold };
 }

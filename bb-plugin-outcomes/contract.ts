@@ -126,10 +126,12 @@ export const rpcContract = defineRpcContract({
       entryKind: z.enum(["noul", "choice", "score"]).nullable(),
     }),
   },
-  /** Validate + store one Outcome (create or overwrite). */
+  /** Validate + store one Outcome (create or overwrite). The stored (trimmed,
+   * normalized) blob comes back so an autosaving editor can adopt the
+   * server's view as its baseline. */
   saveOutcome: {
     input: z.object({ outcome: z.record(z.string(), z.unknown()) }).strict(),
-    output: z.object({ id: z.string() }),
+    output: z.object({ id: z.string(), outcome: outcomeSchema }),
   },
   /** Remove one Outcome; false when the id was unknown. */
   deleteOutcome: {

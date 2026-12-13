@@ -12,7 +12,7 @@ import { TRIGGER_LABELS, type TriggerRule } from "./outcomes.js";
 export interface OutcomesCliDeps {
   listOutcomes(): Promise<Outcome[]>;
   readOutcome(id: string): Promise<Outcome | null>;
-  saveOutcome(input: Outcome): Promise<string>;
+  saveOutcome(input: Outcome): Promise<Outcome>;
   deleteOutcome(id: string): Promise<boolean>;
   attachOutcome(threadId: string, outcomeId: string): Promise<boolean>;
   detachOutcome(threadId: string, outcomeId: string): Promise<boolean>;
