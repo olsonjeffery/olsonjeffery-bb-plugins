@@ -31,7 +31,7 @@ There is no sidebar. Settings → Installed plugins → **Linear Resource Queue*
 carries the CRUD-able LRQ list. Each LRQ has:
 
 - a name and a **color** (palette or hash; the color shows wherever the LRQ
-  badges a thread — the sidebar row chip, the composer banner);
+  badges a thread — the sidebar row chip);
 - the **resource**: one provider + model picked from bb's provider catalog;
 - the **top-pool size**: how many threads run on this LRQ at once (1 = only
   the head of the queue);
@@ -51,7 +51,7 @@ carries the CRUD-able LRQ list. Each LRQ has:
 - **Top-pool promotion** is real time: when a running top-pool thread ends,
   the next queued thread starts within the sweep (about a minute) or the idle
   event, with a "[LRQ] … continue the queued work" steer.
-- **Shift out** (the dropdown, the composer banner, `bb lrq shift`) unparks
+- **Shift out** (the dropdown, `bb lrq shift`) unparks
   the thread, halts it, and restores ordinary dispatch. bb cannot rewrite a
   thread's provider from a plugin; the server log names the provider to
   restore when the LRQ's resource differs from the thread's arrival provider.
@@ -107,10 +107,12 @@ bb lrq next <lrqId>                                  # the next candidate
   with a thread (chat + queued-message editor) shows the current LRQ or
   "LRQ"; picking moves the thread between LRQs or parks/unparks it. The New
   Thread orchestrator shows it dimmed (threads are parked once they exist).
-- **Parked-thread banner**: a context segment above the composer of every
-  parked thread — the LRQ chip, top-pool/queued/resolved state, and a
-  Shift-out toggle.
-- **Sidebar row badge**: every parked thread wears its LRQ's color chip.
+- **Sidebar row badge**: every parked thread wears its LRQ's color chip plus
+  its live queue state — "top pool — running" while in the top pool,
+  "queued #N" with its queue position below it, or "marked done/failed"
+  once resolved (the tooltip carries the full position). This is the single
+  thread-facing LRQ badge; the old context-segment banner above the composer
+  was retired in its favor.
 - **Live-reload contract**: every server-side state change publishes the
   `lrq-changed` realtime channel (park, shift, move, delete, roster save,
   every sweep pass, every thread going idle), and Spools' Group By LRQ view

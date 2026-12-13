@@ -192,6 +192,34 @@ describe("the LRQ server", () => {
     expect(head.position).toBe("top-pool");
   });
 
+  it("reports batched assignments with live queue position and top-pool state", async () => {
+    const lrq = await saveLrq(host, { topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await host.harness.behavior.runCli(["mark", "th_b", "--resolution", "done"]);
+
+    const read = await rpc(host, "threadAssignments", { threadIds: ["th_a", "th_b"] });
+    const byThread = new Map(read.assignments.map((row) => [row.threadId, row]));
+    expect(byThread.get("th_a")).toMatchObject({
+      lrqId: lrq.id,
+      position: 0,
+      inTopPool: true,
+      lrqName: "Nightly",
+      lrqColor: lrq.color,
+      topPoolSize: 1,
+      resolution: null,
+    });
+    expect(byThread.get("th_b")).toMatchObject({
+      position: 1,
+      inTopPool: false,
+      resolution: "done",
+    });
+
+    // An unparked thread carries no assignment.
+    const unparked = await rpc(host, "threadAssignments", { threadIds: ["th_c"] });
+    expect(unparked.assignments).toHaveLength(0);
+  });
+
   it("shifts a thread out", async () => {
     const lrq = await saveLrq(host);
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });

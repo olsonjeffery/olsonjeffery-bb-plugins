@@ -376,6 +376,54 @@ export default async function plugin(bb: BbPluginApi) {
     return { moved: true, index: index === -1 ? null : index };
   }
 
+  /**
+   * The batch the sidebar row badge reads: one thread-list scan answers every
+   * requested thread with its live queue position (0-based, null when its LRQ
+   * vanished), so the badge can show queue position and top-pool state without
+   * a per-thread read.
+   */
+  async function batchAssignments(threadIds: string[]) {
+    const wanted = new Set(threadIds.slice(0, 200));
+    const [entries, metadataRows] = await Promise.all([
+      listEntries(),
+      bb.sdk.threads.experimental_listPluginMetadata({ threadIds: threadIds.slice(0, 200) }),
+    ]);
+    const resolutionByThread = new Map<string, string | null>();
+    for (const row of metadataRows.threads) {
+      const raw = (row.metadata as Record<string, unknown> | null)?.[LRQ_METADATA_KEY];
+      const stored = (raw as Record<string, unknown> | undefined)?.["resolution"];
+      resolutionByThread.set(
+        row.threadId,
+        stored === "done" || stored === "failed" ? stored : null,
+      );
+    }
+    const queueByLrq = new Map<string, Array<LrqEntry & { threadId: string }>>();
+    const lrqById = new Map<string, Lrq | null>();
+    const result = [];
+    for (const entry of entries) {
+      if (!wanted.has(entry.threadId)) continue;
+      let queue = queueByLrq.get(entry.lrqId);
+      if (queue === undefined) {
+        queue = (await lrqQueue(entry.lrqId)).filter((candidate) => wanted.has(candidate.threadId));
+        queueByLrq.set(entry.lrqId, queue);
+      }
+      if (!lrqById.has(entry.lrqId)) lrqById.set(entry.lrqId, await readLrq(entry.lrqId));
+      const lrq = lrqById.get(entry.lrqId) ?? null;
+      const index = queue.findIndex((candidate) => candidate.threadId === entry.threadId);
+      result.push({
+        threadId: entry.threadId,
+        lrqId: entry.lrqId,
+        position: index === -1 ? null : index,
+        inTopPool: lrq !== null && index !== -1 && index < lrq.topPoolSize,
+        lrqName: lrq?.name ?? null,
+        lrqColor: lrq?.color ?? null,
+        topPoolSize: lrq?.topPoolSize ?? null,
+        resolution: resolutionByThread.get(entry.threadId) ?? null,
+      });
+    }
+    return { assignments: result };
+  }
+
   async function queueStatus(threadId: string) {
     const row = await parkedRow(threadId);
     if (row === null || typeof row["lrqId"] !== "string") {
@@ -977,16 +1025,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
 
     async threadAssignments({ threadIds }) {
-      const rows = await bb.sdk.threads.experimental_listPluginMetadata({
-        threadIds: threadIds.slice(0, 200),
-      });
-      const assignments = [];
-      for (const row of rows.threads) {
-        const entry = entryFromMetadata(row.metadata);
-        if (entry === null) continue;
-        assignments.push({ threadId: row.threadId, lrqId: entry.lrqId, position: entry.position });
-      }
-      return { assignments };
+      return batchAssignments(threadIds);
     },
 
     async agentOptions() {

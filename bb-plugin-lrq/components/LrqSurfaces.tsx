@@ -1,26 +1,28 @@
 // LrqSurfaces.tsx — the thread-facing LRQ surfaces:
 //
-// - useLrqAssignments: the batched assignment cache the thread action,
-//   the composer dropdown, and the row badge all read (one
-//   threadAssignments RPC per id set, refreshed on realtime signals).
+// - useLrqAssignments: the batched assignment cache the row badge reads
+//   (one threadAssignments RPC per id set, refreshed on realtime signals);
+//   each assignment carries its live queue position and top-pool state.
 // - LrqComposerAction: the always-present, opt-in "Linear Resource Queue"
 //   dropdown in the composer's action row — pick an LRQ to push the thread
 //   in, shift it out, or move it to another LRQ; on a thread's page it
 //   defaults to the thread's current LRQ.
-// - LrqBanner: the context segment above a parked thread's composer — its
-//   LRQ, queue position, top-pool state, and a shift-out toggle.
 
 import { useEffect, useState } from "react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
-import { Button } from "@/components/ui/button.js";
 import { useLrqRpc } from "@/components/use-lrq.js";
-import { readableTextOn } from "@/lrq.js";
 import type { QueueStatus } from "@/contract.js";
-/** One assignment row: the thread's parked LRQ, if any. */
+/** One assignment row: the thread's parked LRQ, its live queue state. */
 export interface LrqAssignment {
   threadId: string;
   lrqId: string;
-  position: number;
+  /** 0-based index in the LRQ's FIFO queue; null when its LRQ vanished. */
+  position: number | null;
+  inTopPool: boolean;
+  lrqName: string | null;
+  lrqColor: string | null;
+  topPoolSize: number | null;
+  resolution: string | null;
 }
 
 /**
@@ -104,92 +106,6 @@ export function LrqPickerRows({
           {currentLrqId === lrq.id ? " (current)" : ""}
         </button>
       ))}
-    </div>
-  );
-}
-
-/**
- * The context segment above a parked thread's composer: the LRQ badge, the
- * queue position, and the shift-out toggle. Renders nothing when the thread
- * is not parked (or its LRQ vanished).
- */
-export function LrqBanner({ threadId }: { threadId: string }) {
-  const rpc = useLrqRpc();
-  const [status, setStatus] = useState<QueueStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  // The realtime signal re-reads the status whenever any LRQ changes state.
-  useRealtime("lrq-changed", () => {
-    void rpc
-      .call("queueStatus", { threadId })
-      .then(setStatus)
-      .catch(() => undefined);
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    void rpc
-      .call("queueStatus", { threadId })
-      .then((read) => {
-        if (!cancelled) setStatus(read);
-      })
-      .catch(() => {
-        if (!cancelled) setStatus(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId]);
-
-  if (status === null || status.position === "none") return null;
-
-  async function shiftOut() {
-    setBusy(true);
-    try {
-      await rpc.call("shiftOut", { threadId });
-      setStatus(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const color = status.lrqColor ?? "#6b7280";
-  return (
-    <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm shadow-sm">
-      <span
-        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold"
-        style={{ backgroundColor: color, color: readableTextOn(color) }}
-      >
-        {(status.lrqName ?? "?").slice(0, 1).toUpperCase()}
-      </span>
-      <span className="min-w-0 flex-1 truncate">
-        In LRQ: <span className="font-medium">{status.lrqName ?? status.lrqId}</span>
-        {status.position === "top-pool" && (
-          <span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-            top pool — running
-          </span>
-        )}
-        {status.position === "queued" && status.index !== null && status.topPoolSize !== null && (
-          <span className="ml-2 text-xs text-muted-foreground">
-            queued at position {status.index + 1} (top pool {status.topPoolSize})
-          </span>
-        )}
-        {(status.position === "done" || status.position === "failed") && (
-          <span
-            className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-              status.position === "done"
-                ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
-                : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
-            }`}
-          >
-            marked {status.position}
-          </span>
-        )}
-      </span>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void shiftOut()}>
-        {busy ? "Shifting…" : "Shift out"}
-      </Button>
     </div>
   );
 }

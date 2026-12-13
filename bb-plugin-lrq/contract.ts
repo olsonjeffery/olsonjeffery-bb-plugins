@@ -108,14 +108,14 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: z.string() }).strict(),
     output: z.object({ moved: z.boolean(), index: z.number().int().nullable() }),
   },
-  /** One parked thread's live queue status (the composer banner reads it). */
+  /** One parked thread's live queue status (the composer dropdown reads it). */
   queueStatus: {
     input: z.object({ threadId: z.string() }).strict(),
     output: queueStatusSchema,
   },
   /**
-   * Every parked thread's queue status, keyed for batch reads (the composer
-   * banner and the orchestrator dropdown list their current state).
+   * Every parked thread's queue status, keyed for batch reads (the settings
+   * UI lists their current state).
    */
   queueStatuses: {
     input: z.object({ threadIds: z.array(z.string()) }).strict(),
@@ -132,12 +132,27 @@ export const rpcContract = defineRpcContract({
     output: z.object({ armed: z.boolean() }),
   },
 
-  /** The LRQ assignments for a batch of threads (the row badge lists them). */
+  /**
+   * The LRQ assignments for a batch of threads (the sidebar row badge and the
+   * batched assignment cache read them), each with its live queue position and
+   * enough context to draw the badge: top-pool state, the LRQ's name/color,
+   * and the thread's resolution.
+   */
   threadAssignments: {
     input: z.object({ threadIds: z.array(z.string()) }).strict(),
     output: z.object({
       assignments: z.array(
-        z.object({ threadId: z.string(), lrqId: z.string(), position: z.number().int() }),
+        z.object({
+          threadId: z.string(),
+          lrqId: z.string(),
+          /** 0-based index in the LRQ's FIFO queue; null when its LRQ vanished. */
+          position: z.number().int().nullable(),
+          inTopPool: z.boolean(),
+          lrqName: z.string().nullable(),
+          lrqColor: z.string().nullable(),
+          topPoolSize: z.number().int().nullable(),
+          resolution: z.string().nullable(),
+        }),
       ),
     }),
   },

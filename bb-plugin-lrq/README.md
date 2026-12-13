@@ -27,8 +27,8 @@ the live FIFO queue with move-to-top / shift-out per row.
 
 - Park a thread: the composer's **LRQ dropdown** (always present, opt-in),
   the settings card, or `bb lrq push <threadId> --lrq <lrqId>`.
-- Watch the queue: parked threads wear an LRQ chip in the sidebar and a
-  banner above their composer; only the top pool runs.
+- Watch the queue: parked threads wear an LRQ chip in the sidebar — with its
+  live queue position / top-pool state — and only the top pool runs.
 - Resolve from an Outcome: `bb lrq mark <threadId> --resolution done|failed`.
 
 See `skills/lrq/SKILL.md` for the full operating contract.

@@ -4,15 +4,14 @@
 // below). The thread-facing surfaces are the always-present, opt-in LRQ
 // dropdown in the composer's action row (every composer that has a thread —
 // a thread's chat, its queued-message editor — the New Thread orchestrator
-// shows it dimmed), the parked-thread context segment above the composer,
-// and the LRQ badge on every parked thread's sidebar row.
+// shows it dimmed) and the LRQ badge on every parked thread's sidebar row
+// (with its live queue position / top-pool state in the label and tooltip).
 
 import { useEffect, useRef, useState } from "react";
 import {
   definePluginApp,
   useBbNavigate,
   useComposer,
-  type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
 import "./app.css";
 import {
@@ -21,11 +20,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover.js";
 import { LrqSettingsSection } from "@/components/LrqSettingsSection.js";
-import {
-  LrqBanner,
-  LrqPickerRows,
-  useLrqAssignments,
-} from "@/components/LrqSurfaces.js";
+import { LrqPickerRows, useLrqAssignments, type LrqAssignment } from "@/components/LrqSurfaces.js";
 import { useLrqQuery, useLrqRpc, rpcErrorMessage } from "@/components/use-lrq.js";
 import { readableTextOn } from "@/lrq.js";
 
@@ -189,19 +184,37 @@ function LrqComposerActionFromScope() {
   );
 }
 
-/** The row badge's data: parked threads' LRQ assignments + colors. */
+/** The row badge's data: parked threads' assignments + live queue state. */
 function useLrqRowBadges(threadIds: readonly string[]) {
-  const rpc = useLrqRpc();
   const { assignments } = useLrqAssignments(threadIds);
-  const lrqs = useLrqQuery(async () => (await rpc.call("listLrqs", null)).lrqs, "lrqs");
-  const byId = new Map((lrqs.data ?? []).map((summary) => [summary.lrq.id, summary.lrq]));
-  const enriched = new Map<string, { lrqId: string; color: string; name: string }>();
-  for (const [threadId, assignment] of assignments) {
-    const lrq = byId.get(assignment.lrqId);
-    if (lrq === undefined) continue;
-    enriched.set(threadId, { lrqId: lrq.id, color: lrq.color, name: lrq.name });
+  return { assignments };
+}
+
+/** The badge's status label: top-pool state, queue position, or resolution. */
+function lrqBadgeStatus(assignment: LrqAssignment): string | null {
+  if (assignment.resolution === "done" || assignment.resolution === "failed") {
+    return `marked ${assignment.resolution}`;
   }
-  return { assignments: enriched };
+  if (assignment.inTopPool) return "top pool — running";
+  if (
+    assignment.position !== null &&
+    assignment.topPoolSize !== null &&
+    assignment.topPoolSize > 0
+  ) {
+    return `queued #${assignment.position + 1}`;
+  }
+  return null;
+}
+
+function lrqBadgeTooltip(assignment: LrqAssignment): string {
+  const name = assignment.lrqName ?? assignment.lrqId;
+  const status = lrqBadgeStatus(assignment);
+  if (status === null) return `Parked in LRQ: "${name}"`;
+  if (assignment.inTopPool) return `In LRQ: ${name} — top pool, running`;
+  if (assignment.position !== null && assignment.topPoolSize !== null) {
+    return `In LRQ: ${name} — queued at position ${assignment.position + 1} of the top pool (${assignment.topPoolSize})`;
+  }
+  return `In LRQ: ${name} — ${status}`;
 }
 
 export default definePluginApp((app) => {
@@ -212,16 +225,6 @@ export default definePluginApp((app) => {
     description:
       "Each LRQ throttles the threads parked into it: a FIFO queue whose top pool runs on one designated provider + model.",
     component: LrqSettingsSection,
-  });
-
-  // The context segment above a parked thread's composer: the LRQ badge,
-  // queue position, and the shift-out toggle. Renders nothing unparked.
-  app.slots.experimental_threadContextSegment({
-    id: "lrq",
-    title: "Linear Resource Queue",
-    group: "organization",
-    order: 10,
-    summary: ({ threadId }: ExperimentalThreadContextSegmentProps) => <LrqBanner threadId={threadId} />,
   });
 
   // The always-present, opt-in LRQ dropdown in the composer's action row.
@@ -235,9 +238,11 @@ export default definePluginApp((app) => {
     ],
   });
 
-  // The sidebar row badge: every parked thread wears its LRQ's color chip.
+  // The sidebar row badge: every parked thread wears its LRQ's color chip,
+  // plus its live queue position / top-pool state (the single thread-facing
+  // LRQ badge — the composer's context segment was retired in its favor).
   app.slots.experimental_threadRowMetadata<{
-    assignments: Map<string, { lrqId: string; color: string; name: string }>;
+    assignments: Map<string, LrqAssignment>;
   }>({
     id: "lrq",
     order: 15,
@@ -247,14 +252,28 @@ export default definePluginApp((app) => {
     component: ({ thread, data }) => {
       const assignment = data?.assignments.get(thread.id);
       if (assignment === undefined) return null;
+      const color = assignment.lrqColor ?? "#6b7280";
+      const name = assignment.lrqName ?? assignment.lrqId;
+      const status = lrqBadgeStatus(assignment);
       return (
         <span
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium"
-          style={{ backgroundColor: `${assignment.color}26`, color: assignment.color }}
-          title={`Parked in LRQ: "${assignment.name}"`}
+          style={{ backgroundColor: `${color}26`, color }}
+          title={lrqBadgeTooltip(assignment)}
         >
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: assignment.color }} />
-          {assignment.name}
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+          {name}
+          {status !== null ? (
+            <span
+              className={
+                assignment.inTopPool
+                  ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                  : "text-[10px] text-muted-foreground"
+              }
+            >
+              {status}
+            </span>
+          ) : null}
         </span>
       );
     },
