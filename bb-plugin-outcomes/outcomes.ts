@@ -183,6 +183,10 @@ export type SideEffect =
       applyToThread?: boolean; // false = apply to the next spawnThread instead (default true)
       top?: boolean; // true = park at the top pool (default: the running thread's position)
     }
+  | {
+      kind: "assignSameSpool"; // spawn-continuity helper: the spawned thread joins the running thread's spool (Spools plugin metadata)
+      applyToThread?: boolean; // false = apply to the next spawnThread instead (default true)
+    }
   | { kind: "failThread"; message: string } // d. crash/fail the thread, raise a custom message
   | { kind: "moveSection"; sectionName: string } // e. move the thread's ticket to a given sidenav section (core sections; the Spools sidebar reads them)
   | {
@@ -215,6 +219,7 @@ export const SIDE_EFFECT_KINDS = [
   "assignSameProject",
   "assignSameWorktree",
   "assignSameLrq",
+  "assignSameSpool",
   "failThread",
   "moveSection",
   "noticeUser",
@@ -450,8 +455,9 @@ function normalizeSideEffect(raw: unknown, what: string, depth = 0): SideEffect 
       return { kind: "spawnThread", prompt, ...(personaId !== undefined ? { personaId } : {}) };
     }
     case "assignSameProject":
-    case "assignSameWorktree": {
-      const kind = raw["kind"] as "assignSameProject" | "assignSameWorktree";
+    case "assignSameWorktree":
+    case "assignSameSpool": {
+      const kind = raw["kind"] as "assignSameProject" | "assignSameWorktree" | "assignSameSpool";
       const applyToThread = raw["applyToThread"] === undefined ? undefined : raw["applyToThread"] !== false;
       return { kind, ...(applyToThread !== undefined ? { applyToThread } : {}) };
     }
@@ -675,6 +681,7 @@ export const SIDE_EFFECT_LABELS: Record<(typeof SIDE_EFFECT_KINDS)[number], stri
   assignSameProject: "Assign same project (spawn)",
   assignSameWorktree: "Assign same worktree (spawn)",
   assignSameLrq: "Assign same LRQ (spawn)",
+  assignSameSpool: "Assign same spool (spawn)",
   failThread: "Crash / fail thread",
   moveSection: "Move to sidenav section",
   noticeUser: "Raise notice to user",

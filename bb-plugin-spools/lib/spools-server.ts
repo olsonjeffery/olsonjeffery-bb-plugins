@@ -375,10 +375,26 @@ export async function readSpoolIndex(bb: BbPluginApi): Promise<SpoolIndex> {
   };
 }
 
-/** rpc the sidebar's "New thread in this Env./Spool" button reads. */
+/** rpc the sidebar's "New thread in this Env./Spool" button reads, and the
+ *  Outcomes plugin's assignSameSpool spawn-continuity helper writes through. */
 export const spoolServerRpc = defineRpcContract({
   spool_for_thread: {
     input: z.object({ threadId: z.string().min(1) }).strip(),
+    output: z
+      .object({ spoolId: z.string(), title: z.string() })
+      .nullable(),
+  },
+  /**
+   * File a thread into the spool its `sourceThreadId` belongs to (the
+   * Outcomes plugin's assignSameSpool helper reads the source's membership
+   * with this and files the spawned thread with it). Returns the spool, or
+   * null when the source thread is unspooled. `sourceThreadId` and
+   * `threadId` may be the same thread (an idempotent no-op).
+   */
+  spool_join_same_as: {
+    input: z
+      .object({ threadId: z.string().min(1), sourceThreadId: z.string().min(1) })
+      .strip(),
     output: z
       .object({ spoolId: z.string(), title: z.string() })
       .nullable(),
@@ -519,6 +535,36 @@ export function registerSpoolPills(bb: BbPluginApi, options: SpoolsServerOptions
       if (!membership) return null;
       const spool = index.spools.find((s) => s.id === membership.spoolId);
       if (!spool) return null;
+      return { spoolId: spool.id, title: spool.title };
+    },
+
+    spool_join_same_as: async ({ threadId, sourceThreadId }) => {
+      const index = await readSpoolIndex(bb);
+      const membership = index.membershipOf(sourceThreadId);
+      if (!membership) return null;
+      const spool = index.spools.find((s) => s.id === membership.spoolId);
+      if (!spool) return null;
+      // Already a member of this very spool: a no-op, matching the pill
+      // handler's idempotence.
+      const current = index.membershipOf(threadId);
+      if (current && current.spoolId === spool.id) {
+        return { spoolId: spool.id, title: spool.title };
+      }
+      // Mirror the dispatch hook's join write: land at the configured
+      // roster end, as a non-lead member, carrying no frozen title.
+      await bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        set: {
+          spool: spool.id,
+          spoolJoined: (await options.addPosition()) === "top" ? -Date.now() : Date.now(),
+          spoolLead: false,
+        } as never,
+        remove: ["spoolTitle"],
+      });
+      bb.realtime.publish(SPOOLS_CHANNEL, {});
+      bb.log.info(
+        `spool_join_same_as: thread ${threadId} filed into spool ${spool.id} (source ${sourceThreadId})`,
+      );
       return { spoolId: spool.id, title: spool.title };
     },
   });

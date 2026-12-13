@@ -90,14 +90,16 @@ downstream plugins through the `pluginRpc` seam.
   record. The persona is picked from a dropdown fed by the Personas library
   (empty when Personas is absent).
 - The spawn-continuity helpers (`assignSameProject`, `assignSameWorktree`,
-  `assignSameLrq`) read the running thread's assignments at fire time and
-  apply them to the slot's next `spawnThread`: project placement and a
-  worktree reuse ride the spawn itself; the LRQ park runs through the LRQ
-  plugin's `pushOnto` right after the spawn (a park failure is recorded on
-  the spawn's result, never silent). Helpers with no following spawn are
-  recorded as leftovers, not silently dropped.
+  `assignSameLrq`, `assignSameSpool`) read the running thread's assignments at
+  fire time and apply them to the slot's next `spawnThread`: project placement
+  and a worktree reuse ride the spawn itself; the LRQ park runs through the LRQ
+  plugin's `pushOnto` and the spool join through the Spools plugin's
+  `spool_join_same_as` right after the spawn (a park/join failure is recorded on
+  the spawn's result, never silent). A missing source assignment (no worktree,
+  not parked, unspooled) is a legible no-op, not an error. Helpers with no
+  following spawn are recorded as leftovers, not silently dropped.
 - `moveSection` uses core thread sections (what Spools' section grouping reads);
-  Spool membership moves are a later Spools-RPC integration.
+  spool membership moves ride the `assignSameSpool` spawn-continuity helper.
 
 ## License
 

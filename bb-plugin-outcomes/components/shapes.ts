@@ -88,6 +88,8 @@ export function newSideEffect(kind: SideEffect["kind"]): EditorSideEffect {
       return { kind, applyToThread: true };
     case "assignSameLrq":
       return { kind, applyToThread: true, top: false };
+    case "assignSameSpool":
+      return { kind, applyToThread: true };
     case "failThread":
       return { kind, message: "" };
     case "moveSection":

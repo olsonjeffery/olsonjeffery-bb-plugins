@@ -160,6 +160,23 @@ export interface EngineDeps {
     threadId: string,
     top: boolean,
   ) => Promise<void>;
+  /**
+   * The running thread's spool membership (id + title), for the
+   * assignSameSpool helper. Null when the thread is unspooled or the Spools
+   * plugin is unavailable.
+   */
+  threadSpool: (threadId: string) => Promise<{ spoolId: string; spoolTitle: string | null } | null>;
+  /**
+   * File a freshly spawned thread into the spool its source thread belongs
+   * to (the assignSameSpool helper). The source is the running thread, so
+   * the Spools plugin's join rpc can resolve the membership fresh and write
+   * the same metadata shapes the sidebar writes. Throws when the membership
+   * cannot be resolved; the caller records that, never swallows it.
+   */
+  joinSpool: (
+    threadId: string,
+    sourceThreadId: string,
+  ) => Promise<void>;
   failThread: (threadId: string, message: string) => Promise<void>;
   /** Plain stop, without a raised message (the notice/decision side effects use it). */
   stopThread: (threadId: string) => Promise<void>;
@@ -226,6 +243,8 @@ export interface SpawnContinuity {
     top: boolean;
     position: number | null;
   };
+  /** The running thread's spool (assignSameSpool). */
+  spool?: { spoolId: string; spoolTitle: string | null };
 }
 
 // ---- Corpus assembly (pure, testable) --------------------------------------
@@ -368,6 +387,7 @@ export function applyThreadIdTokens(
     case "assignSameProject":
     case "assignSameWorktree":
     case "assignSameLrq":
+    case "assignSameSpool":
       return { effect, tokenUsed };
   }
 }
@@ -386,6 +406,8 @@ function describeSideEffect(effect: SideEffect, slotLabel: string): string {
       return effect.applyToThread === false ? "assign same worktree → next spawn" : "assign same worktree";
     case "assignSameLrq":
       return effect.applyToThread === false ? "assign same LRQ → next spawn" : "assign same LRQ";
+    case "assignSameSpool":
+      return effect.applyToThread === false ? "assign same spool → next spawn" : "assign same spool";
     case "failThread":
       return "crash/fail thread";
     case "moveSection":
@@ -426,7 +448,12 @@ export async function fireSideEffects(
         ? ` (note: ${THREAD_ID_TOKEN} → ${context.threadId})`
         : ` (note: ${THREAD_ID_TOKEN} left as-is — no thread in this run)`
       : "";
-    if (effect.kind === "assignSameProject" || effect.kind === "assignSameWorktree" || effect.kind === "assignSameLrq") {
+    if (
+      effect.kind === "assignSameProject" ||
+      effect.kind === "assignSameWorktree" ||
+      effect.kind === "assignSameLrq" ||
+      effect.kind === "assignSameSpool"
+    ) {
       try {
         const detail = await fireSpawnHelper(deps, effect, context, continuity);
         results.push({ kind: effect.kind, label, ok: true, detail: detail + tokenNote });
@@ -467,7 +494,12 @@ export async function fireSideEffects(
 }
 
 function hasContinuity(continuity: SpawnContinuity): boolean {
-  return continuity.projectId !== undefined || continuity.reuseEnvironmentId !== undefined || continuity.lrq !== undefined;
+  return (
+    continuity.projectId !== undefined ||
+    continuity.reuseEnvironmentId !== undefined ||
+    continuity.lrq !== undefined ||
+    continuity.spool !== undefined
+  );
 }
 
 function continuityNames(continuity: SpawnContinuity): string {
@@ -475,6 +507,7 @@ function continuityNames(continuity: SpawnContinuity): string {
   if (continuity.projectId !== undefined) names.push("same project");
   if (continuity.reuseEnvironmentId !== undefined) names.push("same worktree");
   if (continuity.lrq !== undefined) names.push("same LRQ");
+  if (continuity.spool !== undefined) names.push("same spool");
   return names.join(", ");
 }
 
@@ -489,7 +522,7 @@ function continuityNames(continuity: SpawnContinuity): string {
  */
 async function fireSpawnHelper(
   deps: EngineDeps,
-  effect: Extract<SideEffect, { kind: "assignSameProject" | "assignSameWorktree" | "assignSameLrq" }>,
+  effect: Extract<SideEffect, { kind: "assignSameProject" | "assignSameWorktree" | "assignSameLrq" | "assignSameSpool" }>,
   context: { threadId: string | null; runId: string },
   continuity: SpawnContinuity,
 ): Promise<string> {
@@ -510,13 +543,19 @@ async function fireSpawnHelper(
         throw new Error(
           "the running thread cannot park itself onto another LRQ here; use the assignSameLrq default (applies to the slot's spawned thread) instead",
         );
+      case "assignSameSpool":
+        throw new Error(
+          "the running thread's spool membership cannot be re-filed after the fact here; use the assignSameSpool default (applies to the slot's spawned thread) instead",
+        );
     }
   }
   switch (effect.kind) {
     case "assignSameProject": {
       const projectId = await deps.threadProject(context.threadId);
       if (projectId === null) {
-        throw new Error("the running thread's project could not be read");
+        // No project to copy (project link unreadable): a continuity no-op,
+        // never a run failure — the spawned thread keeps its default placement.
+        return "the running thread's project could not be read — nothing to stage (the spawned thread keeps its default placement)";
       }
       continuity.projectId = projectId;
       return `same project (${projectId}) staged for the slot's spawned thread`;
@@ -524,9 +563,10 @@ async function fireSpawnHelper(
     case "assignSameWorktree": {
       const environmentId = await deps.threadWorktree(context.threadId);
       if (environmentId === null) {
-        throw new Error(
-          "the running thread has no worktree/environment to reuse (a server-placed thread has none); spawn continuity needs an environment-backed thread",
-        );
+        // The thread sits on the project checkout (or has no environment):
+        // the default spawn placement already IS the project's environment,
+        // so there is nothing to stage and nothing to fail.
+        return "the running thread has no separate worktree/environment — the spawned thread keeps the default (project) environment";
       }
       continuity.reuseEnvironmentId = environmentId;
       return `same worktree (${environmentId}) staged for the slot's spawned thread`;
@@ -534,9 +574,9 @@ async function fireSpawnHelper(
     case "assignSameLrq": {
       const assignment = await deps.threadLrq(context.threadId);
       if (assignment === null) {
-        throw new Error(
-          "the running thread is not parked onto a Linear Resource Queue (is the LRQ plugin installed and the thread queued?)",
-        );
+        // The thread is not parked (or the LRQ plugin is unavailable): a
+        // continuity no-op, never a run failure.
+        return "the running thread is not parked onto a Linear Resource Queue — nothing to stage";
       }
       continuity.lrq = {
         lrqId: assignment.lrqId,
@@ -545,6 +585,16 @@ async function fireSpawnHelper(
         position: assignment.position,
       };
       return `same LRQ${assignment.lrqName !== null ? ` "${assignment.lrqName}"` : ` ${assignment.lrqId}`} (${effect.top === true ? "top pool" : assignment.inTopPool ? "top pool (inherited)" : `position ${assignment.position ?? "?"}`}) staged for the slot's spawned thread`;
+    }
+    case "assignSameSpool": {
+      const membership = await deps.threadSpool(context.threadId);
+      if (membership === null) {
+        // The thread is unspooled (or the Spools plugin is unavailable): a
+        // continuity no-op, never a run failure.
+        return "the running thread is not in a spool — nothing to stage";
+      }
+      continuity.spool = { spoolId: membership.spoolId, spoolTitle: membership.spoolTitle };
+      return `same spool${membership.spoolTitle !== null ? ` "${membership.spoolTitle}"` : ` ${membership.spoolId}`} staged for the slot's spawned thread`;
     }
   }
 }
@@ -603,6 +653,21 @@ async function fireSideEffect(
         } catch (cause) {
           notes.push(
             `LRQ park failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          );
+        }
+      }
+      // The assignSameSpool helper: file the freshly spawned thread into the
+      // running thread's spool (the Spools plugin's per-thread metadata). A
+      // join failure is recorded, not swallowed.
+      if (continuity !== undefined && continuity.spool !== undefined) {
+        try {
+          await deps.joinSpool(threadId, context.threadId ?? "");
+          notes.push(
+            `filed into spool${continuity.spool.spoolTitle !== null ? ` "${continuity.spool.spoolTitle}"` : ` ${continuity.spool.spoolId}`}`,
+          );
+        } catch (cause) {
+          notes.push(
+            `spool join failed: ${cause instanceof Error ? cause.message : String(cause)}`,
           );
         }
       }
@@ -751,6 +816,7 @@ async function fireSideEffect(
     case "assignSameProject":
     case "assignSameWorktree":
     case "assignSameLrq":
+    case "assignSameSpool":
       throw new Error(`${effect.kind} side effects fire through the spawn-continuity path`);
   }
 }

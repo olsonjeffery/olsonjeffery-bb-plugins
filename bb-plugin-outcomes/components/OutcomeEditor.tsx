@@ -856,6 +856,7 @@ function SideEffectList({
           <option value="assignSameProject">c+. Assign same project in spawned thread</option>
           <option value="assignSameWorktree">c+. Assign same worktree in spawned thread</option>
           <option value="assignSameLrq">c+. Assign same LRQ in spawned thread</option>
+          <option value="assignSameSpool">c+. Assign same spool in spawned thread</option>
           <option value="failThread">d. Crash / fail thread</option>
           <option value="moveSection">e. Move to sidenav section</option>
           <option value="noticeUser">f. Raise notice to user</option>
@@ -929,6 +930,7 @@ function SideEffectFields({
     case "assignSameProject":
     case "assignSameWorktree":
     case "assignSameLrq":
+    case "assignSameSpool":
       return (
         <div className="flex flex-1 items-center gap-2 text-xs text-muted-foreground">
           <label className="flex items-center gap-1">
@@ -957,6 +959,9 @@ function SideEffectFields({
                 top pool
               </label>
             </>
+          )}
+          {effect.kind === "assignSameSpool" && (
+            <span>files the spawned thread into the running thread's spool</span>
           )}
         </div>
       );

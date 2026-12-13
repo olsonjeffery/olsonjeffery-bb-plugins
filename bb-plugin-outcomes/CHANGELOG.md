@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 — 2026-12-13
+
+- **`assignSameSpool` spawn continuity.** A fourth composable side effect:
+  the spawned thread joins the running thread's spool. It stages the running
+  thread's spool membership for the slot's next `spawnThread`, and after the
+  spawn the Spools plugin's new `spool_join_same_as` RPC files the fresh
+  thread into the same spool — the plugin's own metadata shapes (spool id,
+  join stamp per its add-position setting, non-lead, no frozen title) and
+  `spools-changed` publish, so open sidebars repaint. A join failure is
+  recorded on the spawn's result, never silent.
+- **Missing assignments are no-ops, not errors.** The spawn-continuity
+  helpers used to fail the side effect (ok: false) when the running thread
+  had nothing to copy — no worktree (a project-checkout thread), no LRQ
+  parking, an unreadable project link, or (new) no spool. All of those now
+  record a legible ok no-op and the slot's `spawnThread` proceeds with its
+  default placement. `applyToThread: false` still refuses legibly where the
+  running thread itself cannot take the assignment after the fact.
+
 ## 0.6.0 — 2026-12-13
 
 - **The New button actually starts a new Outcome.** It used to navigate to

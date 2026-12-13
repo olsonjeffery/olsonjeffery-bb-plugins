@@ -38,6 +38,7 @@ describe("normalizeOutcome: spawn-continuity helpers", () => {
           { kind: "assignSameProject" },
           { kind: "assignSameWorktree", applyToThread: false },
           { kind: "assignSameLrq", top: true },
+          { kind: "assignSameSpool" },
         ]),
       ),
       1,
@@ -47,6 +48,7 @@ describe("normalizeOutcome: spawn-continuity helpers", () => {
       { kind: "assignSameProject", applyToThread: undefined },
       { kind: "assignSameWorktree", applyToThread: false },
       { kind: "assignSameLrq", applyToThread: undefined, top: true },
+      { kind: "assignSameSpool", applyToThread: undefined },
     ]);
   });
 
@@ -87,13 +89,15 @@ describe("normalizeOutcome: spawn-continuity helpers", () => {
 });
 
 describe("fireSideEffects: spawn continuity", () => {
-  function fakeDeps(overrides: Partial<EngineDeps> = {}): {
+    function fakeDeps(overrides: Partial<EngineDeps> = {}): {
     deps: EngineDeps;
     spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity }>;
     parks: Array<{ lrqId: string; threadId: string; top: boolean }>;
+    joins: Array<{ threadId: string; sourceThreadId: string }>;
   } {
     const spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity }> = [];
     const parks: Array<{ lrqId: string; threadId: string; top: boolean }> = [];
+    const joins: Array<{ threadId: string; sourceThreadId: string }> = [];
     const deps = {
       pluginDb: {
         get: async () => null,
@@ -121,6 +125,10 @@ describe("fireSideEffects: spawn continuity", () => {
       parkOnLrq: async (lrqId: string, threadId: string, top: boolean) => {
         parks.push({ lrqId, threadId, top });
       },
+      threadSpool: async () => ({ spoolId: "spool_1", spoolTitle: "Big refactor" }),
+      joinSpool: async (threadId: string, sourceThreadId: string) => {
+        joins.push({ threadId, sourceThreadId });
+      },
       failThread: async () => undefined,
       runBash: async () => ({ ok: true, stdout: "", stderr: "", code: 0 }),
       requestUserDecision: async () => "accept",
@@ -132,10 +140,10 @@ describe("fireSideEffects: spawn continuity", () => {
       pluginRpc: async () => null,
       ...overrides,
     } as unknown as EngineDeps;
-    return { deps, spawns, parks };
+    return { deps, spawns, parks, joins };
   }
 
-  it("composes all three helpers onto ONE spawned thread", async () => {
+  it("composes all four helpers onto ONE spawned thread", async () => {
     const { deps, spawns } = fakeDeps();
     const results = await fireSideEffects(
       deps,
@@ -146,21 +154,23 @@ describe("fireSideEffects: spawn continuity", () => {
           { kind: "assignSameProject" },
           { kind: "assignSameWorktree" },
           { kind: "assignSameLrq" },
+          { kind: "assignSameSpool" },
           { kind: "spawnThread", prompt: "continue the work" },
         ],
       },
       { threadId: "thr_src", runId: "run_1" },
     );
-    expect(results.map((r) => r.ok)).toEqual([true, true, true, true]);
+    expect(results.map((r) => r.ok)).toEqual([true, true, true, true, true]);
     expect(spawns).toHaveLength(1);
     expect(spawns[0]?.continuity).toEqual({
       projectId: "proj_src",
       reuseEnvironmentId: "env_src",
       lrq: { lrqId: "lrq_1", lrqName: "Review", top: false, position: 2 },
+      spool: { spoolId: "spool_1", spoolTitle: "Big refactor" },
     });
-    expect(results[3]?.detail).toContain("spawned thread thr_new");
-    expect(results[3]?.detail).toContain("same project");
-    expect(results[3]?.detail).toContain("same worktree");
+    expect(results[4]?.detail).toContain("spawned thread thr_new");
+    expect(results[4]?.detail).toContain("same project");
+    expect(results[4]?.detail).toContain("same worktree");
   });
 
   it("parks the spawned thread onto the running thread's LRQ after the spawn", async () => {
@@ -238,21 +248,73 @@ describe("fireSideEffects: spawn continuity", () => {
     expect(results[1]).toMatchObject({ ok: true });
   });
 
-  it("records a helper's failure when the source thread lacks the assignment", async () => {
+  it("records a helper's no-op when the source thread lacks the assignment", async () => {
     const { deps } = fakeDeps({
       threadLrq: async () => null,
+      threadWorktree: async () => null,
+      threadProject: async () => null,
+      threadSpool: async () => null,
     });
     const results = await fireSideEffects(
       deps,
       {
         id: "s",
         label: "win",
-        sideEffects: [{ kind: "assignSameLrq" }],
+        sideEffects: [
+          { kind: "assignSameLrq" },
+          { kind: "assignSameWorktree" },
+          { kind: "assignSameProject" },
+          { kind: "assignSameSpool" },
+        ],
       },
       { threadId: "thr_src", runId: "run_1" },
     );
-    expect(results[0]).toMatchObject({ ok: false });
+    // A missing assignment is a legible continuity no-op (ok), never an error.
+    expect(results.map((r) => r.ok)).toEqual([true, true, true, true]);
     expect(results[0]?.detail).toContain("not parked onto a Linear Resource Queue");
+    expect(results[1]?.detail).toContain("no separate worktree/environment");
+    expect(results[2]?.detail).toContain("project could not be read");
+    expect(results[3]?.detail).toContain("not in a spool");
+  });
+
+  it("files the spawned thread into the running thread's spool after the spawn", async () => {
+    const { deps, joins } = fakeDeps();
+    const results = await fireSideEffects(
+      deps,
+      {
+        id: "s",
+        label: "win",
+        sideEffects: [
+          { kind: "assignSameSpool" },
+          { kind: "spawnThread", prompt: "go" },
+        ],
+      },
+      { threadId: "thr_src", runId: "run_1" },
+    );
+    expect(joins).toEqual([{ threadId: "thr_new", sourceThreadId: "thr_src" }]);
+    expect(results[1]?.detail).toContain('filed into spool "Big refactor"');
+  });
+
+  it("records a spool join failure on the spawned thread without failing the spawn", async () => {
+    const { deps } = fakeDeps({
+      joinSpool: async () => {
+        throw new Error("Spools plugin unavailable");
+      },
+    });
+    const results = await fireSideEffects(
+      deps,
+      {
+        id: "s",
+        label: "win",
+        sideEffects: [
+          { kind: "assignSameSpool" },
+          { kind: "spawnThread", prompt: "go" },
+        ],
+      },
+      { threadId: "thr_src", runId: "run_1" },
+    );
+    expect(results[1]).toMatchObject({ ok: true });
+    expect(results[1]?.detail).toContain("spool join failed: Spools plugin unavailable");
   });
 
   it("notes staged helpers left without a spawnThread to apply them to", async () => {

@@ -20,7 +20,9 @@ in, what the model answered, which slot won, and what each side effect did.
   the DMQL question library over RPC. When it is missing or ungated, every run
   refuses with that detail.
 - The Personas plugin is optional (persona spawns); the Spools plugin is optional
-  (sidenav sections are core thread sections; the Spools sidebar reads them).
+  (sidenav sections are core thread sections; the Spools sidebar reads them,
+  and `assignSameSpool` spawn continuity reads the thread's spool through its
+  RPCs).
 - The LRQ plugin is optional (`assignSameLrq` spawn continuity reads and parks
   through its RPCs).
 - The `bb` CLI of the running bb instance must be on PATH for bash side effects;
@@ -86,15 +88,20 @@ bb outcomes status [--json]               # trigger-system state (settings)
   nest (depth ≤ 3); the box waits up to `timeoutMinutes` (default 60, cap 7
   days) and dismiss/expiry records a no-branch-fired result.
 - **Spawn-continuity helpers** (composable side effects for robust thread
-  continuity): `assignSameProject`, `assignSameWorktree`, and
-  `assignSameLrq` never spawn on their own — they read the running thread's
+  continuity): `assignSameProject`, `assignSameWorktree`, `assignSameLrq`, and
+  `assignSameSpool` never spawn on their own — they read the running thread's
   assignment and stage it for the slot's next `spawnThread`, so any chosen
   combination produces ONE thread with those assignments applied. The
   worktree helper reuses the running thread's environment at spawn; the LRQ
   helper parks the spawned thread onto the running thread's Linear Resource
   Queue through the LRQ plugin (`top: true` forces the top pool; otherwise
-  the running thread's position is matched). Helpers with no following spawn
-  in the slot are recorded as leftovers, not silently dropped.
+  the running thread's position is matched); the spool helper files the
+  spawned thread into the running thread's spool through the Spools plugin
+  (the same metadata the sidebar writes). A helper whose source assignment is
+  missing — the thread is on the project checkout, not parked onto an LRQ,
+  not in a spool — records a legible no-op (ok), never an error; the spawn
+  proceeds with its default placement. Helpers with no following spawn in the
+  slot are recorded as leftovers, not silently dropped.
 
 ## UI
 

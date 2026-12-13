@@ -4,6 +4,17 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.8 — 2026-12-13
+
+### Added
+- **`spool_join_same_as` RPC.** Files one thread into the spool another
+  thread belongs to (the Outcomes plugin's `assignSameSpool` spawn-continuity
+  helper reads it): resolves the source thread's membership, writes the join
+  with this plugin's own shapes (add-position setting picks the roster end,
+  non-lead, no frozen title), publishes `spools-changed`, and returns the
+  spool — or null when the source thread is unspooled. An already-member
+  target is an idempotent no-op.
+
 ## 0.17.7 — 2026-12-13
 
 ### Changed

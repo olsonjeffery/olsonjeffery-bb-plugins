@@ -508,6 +508,41 @@ export default async function plugin(bb: BbPluginApi) {
         outputSchema: z.unknown() as never,
       });
     },
+    threadSpool: async (threadId) => {
+      try {
+        const read = await bb.sdk.plugins.callRpc<{
+          spoolId: string;
+          title: string;
+        } | null>({
+          pluginId: "spools",
+          method: "spool_for_thread",
+          input: { threadId } as never,
+          outputSchema: z.unknown() as never,
+        });
+        if (read === null || read === undefined) return null;
+        return { spoolId: read.spoolId, spoolTitle: read.title };
+      } catch (cause) {
+        bb.log.debug(`spool membership read failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        return null;
+      }
+    },
+    joinSpool: async (threadId, sourceThreadId) => {
+      // File the freshly spawned thread into the running thread's spool
+      // through the Spools plugin's own join rpc (its metadata shape, add
+      // position and realtime publish all stay the Spools plugin's own).
+      const result = await bb.sdk.plugins.callRpc<{
+        spoolId: string;
+        title: string;
+      } | null>({
+        pluginId: "spools",
+        method: "spool_join_same_as",
+        input: { threadId, sourceThreadId } as never,
+        outputSchema: z.unknown() as never,
+      });
+      if (result === null || result === undefined) {
+        throw new Error("the source thread's spool membership could not be resolved");
+      }
+    },
     stopThread: async (threadId) => {
       await bb.sdk.threads.stop({ threadId });
     },
