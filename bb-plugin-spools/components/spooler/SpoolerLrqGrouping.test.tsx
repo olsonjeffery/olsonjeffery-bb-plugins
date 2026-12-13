@@ -1,0 +1,298 @@
+// @vitest-environment jsdom
+// Group By LRQ: the grouping widget carries the new mode when the LRQ plugin
+// is live, the derivation buckets parked threads in queue order with the
+// Non-LRQ bucket last, and the top pool's rows carry the active tint.
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { createElement, Fragment } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  loadPluginApp,
+  renderSlot,
+  type RenderedSlot,
+} from "@get-bb/plugin-sdk/testing/app";
+import * as pluginSdk from "@get-bb/plugin-sdk/app";
+import { makeProject, makeSection, makeThread } from "./fixtures";
+import { LRQ_NON_GROUP_ID, type LrqBucket, type LrqRowInfo } from "./useLrq";
+
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
+  ...await importOriginal<typeof pluginSdk>(),
+}));
+
+// One stable sdk per render: the list reads it through useSdk(), and a fresh
+// object per render would re-probe the LRQ availability forever.
+let pinnedSdk: Record<string, unknown> | null = null;
+vi.spyOn(pluginSdk, "useSdk").mockImplementation(
+  () => pinnedSdk as never,
+);
+function pinSdk(lrqAvailable: boolean): void {
+  pinnedSdk = sdkFakes(lrqAvailable);
+}
+
+const app = await loadPluginApp(() => import("../../app"));
+const threadList = app.threadLists[0]!;
+
+const LRQ_ID = "lrq_test";
+const lrq: LrqBucket = {
+  id: LRQ_ID,
+  name: "Local Ollama",
+  color: "#84cc16",
+  resource: "pi/local-ollama/qwen4-35b-a3b",
+  topPoolSize: 1,
+};
+const positions = new Map<string, LrqRowInfo>([
+  ["thr_top", { lrqId: LRQ_ID, index: 0, topPool: true }],
+  ["thr_queued", { lrqId: LRQ_ID, index: 1, topPool: false }],
+]);
+
+const buckets = [lrq];
+
+let listPluginsCalls = 0;
+
+function sdkFakes(lrqAvailable: boolean) {
+  return {
+    threads: {
+      update: async () => ({ ok: true }),
+      archive: async () => ({ ok: true }),
+      unarchive: async () => ({ ok: true }),
+      pin: async () => ({ ok: true }),
+      unpin: async () => ({ ok: true }),
+      markRead: async () => ({ ok: true }),
+      markUnread: async () => ({ ok: true }),
+      context: async () => ({ usage: null }),
+      defaultExecutionOptions: async () => null,
+      experimental_listPluginMetadata: async () => ({ threads: [] }),
+      updatePluginMetadata: async () => ({ ok: true }),
+    },
+    providers: { models: async () => ({ models: [] }) },
+    system: {
+      uiPreferences: {
+        list: async () => ({ preferences: {} }),
+        set: async () => ({ revision: 1, value: [] }),
+      },
+    },
+    plugins: {
+      list: async () => {
+        listPluginsCalls += 1;
+        console.log(`DBG list#${listPluginsCalls} for=${lrqAvailable}`);
+        return {
+          plugins: lrqAvailable
+          ? [
+              {
+                id: "lrq",
+                enabled: true,
+                status: "running",
+                version: "0.1.0",
+              },
+            ]
+          : [],
+        };
+      },
+      callRpc: async (args: { pluginId: string; method: string }) => {
+        if (args.pluginId !== "lrq" || args.method !== "listLrqs") {
+          throw new Error(`unexpected ${args.pluginId}/${args.method}`);
+        }
+        // The real plugin serves the roster AND the queues in one read.
+        return {
+          lrqs: [
+            {
+              lrq: {
+                id: lrq.id,
+                name: lrq.name,
+                color: lrq.color,
+                topPoolSize: lrq.topPoolSize,
+                resource: {
+                  providerId: "pi",
+                  model: "local-ollama/qwen4-35b-a3b",
+                },
+                personaId: null,
+                outcomeId: null,
+                outcomeIntervalMinutes: 0,
+                createdAt: 0,
+                updatedAt: 0,
+              },
+              queued: [
+                {
+                  threadId: "thr_top",
+                  title: "Top",
+                  lrqId: lrq.id,
+                  position: 0,
+                  queuedAt: 0,
+                  resolution: null,
+                },
+                {
+                  threadId: "thr_queued",
+                  title: "Queued",
+                  lrqId: lrq.id,
+                  position: 1,
+                  queuedAt: 1,
+                  resolution: null,
+                },
+              ],
+              outcome: null,
+            },
+          ],
+        };
+      },
+    },
+  };
+}
+
+function render(
+  lrqAvailable: boolean,
+  options: { grouping?: string } = {},
+): RenderedSlot {
+  return renderSlot(
+    threadList,
+    {
+      activeThreadId: null,
+      activeProjectId: "proj_a",
+      isCompactViewport: false,
+      onNavigate: () => {},
+      searchQuery: "",
+    },
+    {
+      sdk: sdkFakes(lrqAvailable) as never,
+      settings: {},
+      sidebarThreads: {
+        status: "ready",
+        threads: [
+          makeThread({ id: "thr_top", title: "Top of queue" }),
+          makeThread({ id: "thr_queued", title: "Next in queue" }),
+          makeThread({ id: "thr_free", title: "Free runner" }),
+        ],
+        projects: [makeProject({ id: "proj_a" })],
+        sections: [makeSection({ id: "sec-a", name: "Lab" })],
+        experimental_archived: null,
+      },
+    },
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe("Group By LRQ", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+
+
+  it("offers the mode only while the LRQ plugin is live", async () => {
+    // Live: the widget appears (the probe settles on "available").
+    pinSdk(true);
+    const live = render(true);
+    await waitFor(() =>
+      expect(
+        live.container.querySelector('[aria-label="Group by LRQ"]'),
+      ).not.toBeNull(),
+    );
+    cleanup();
+    localStorage.clear();
+
+    // Absent: the plugin registry does not list the LRQ, so the grouping
+    // widget never offers the mode in the list that renders. (The probe
+    // runs once per rendered list; its verdict withdraws the widget.)
+    pinSdk(false);
+    listPluginsCalls = 0;
+    const absent = render(false);
+    // The availability verdict settles through the probe; the widget's gate
+    // reads exactly that verdict.
+    await waitFor(() =>
+      expect(
+        absent.container.querySelector('[aria-label="Group by LRQ"]'),
+      ).toBeNull(),
+    );
+    cleanup();
+    localStorage.clear();
+  });
+
+  it("buckets parked threads in queue order with the Non-LRQ bucket last", async () => {
+    const slot = render(true);
+    const button = await screen.findByRole("button", { name: "Group by LRQ" });
+    fireEvent.click(button);
+    await waitFor(() => expect(slot.container.querySelector(".spooler-lrq-dot")).not.toBeNull());
+
+    const captions = Array.from(
+      slot.container.querySelectorAll(".spooler-group"),
+    ).map((node) => ({
+      label: node.getAttribute("aria-label"),
+      rows: Array.from(
+        node.querySelectorAll("[data-sidebar-thread-id]"),
+      ).map((row) => row.getAttribute("data-sidebar-thread-id")),
+    }));
+
+    // The LRQ bucket leads, rows in queue order (top pool first); the
+    // Non-LRQ bucket rides last.
+    const lrqBucket = captions.find((caption) => caption.label === "Local Ollama");
+    expect(lrqBucket).toBeDefined();
+    // The bucket holds BOTH parked threads (in queue order); the top pool's
+    // row carries the active tint (asserted on the row below).
+    expect(lrqBucket!.rows.slice(0, 2)).toEqual(["thr_top", "thr_queued"]);
+    const nonBucket = captions.find(
+      (caption) => caption.label === "Non-LRQ Threads",
+    );
+    expect(nonBucket).toBeDefined();
+    expect(nonBucket!.rows).toEqual(["thr_free"]);
+    expect(captions.at(-1)!.label).toBe("Non-LRQ Threads");
+
+    // The top pool's row carries the active tint; the queued row only the
+    // parked tint.
+    const rowOf = (id: string) =>
+      slot.container
+        .querySelector(`[data-sidebar-thread-id="${id}"]`)!
+        .closest(".spooler-row") as HTMLElement | null;
+    const topRow = rowOf("thr_top");
+    const queuedRow = rowOf("thr_queued");
+    expect(topRow).not.toBeNull();
+    expect(queuedRow).not.toBeNull();
+    expect(topRow!.className).toContain("spooler-row-lrq-top");
+    expect(topRow!.className).toContain("spooler-row-lrq");
+    expect(queuedRow!.className).toContain("spooler-row-lrq");
+    expect(queuedRow!.className).not.toContain("spooler-row-lrq-top");
+    expect(
+      slot.container
+        .querySelector('[data-sidebar-thread-id="thr_free"]')!
+        .closest(".spooler-row")!
+        .className,
+    ).not.toContain("spooler-row-lrq");
+
+    // The bucket header shows the LRQ's name and resource.
+    expect(slot.container.textContent).toContain("Local Ollama");
+    expect(slot.container.textContent).toContain(
+      "pi/local-ollama/qwen4-35b-a3b",
+    );
+  });
+
+  it("folds like a section: the caption collapses and expands the bucket", async () => {
+    const slot = render(true);
+    const button = await screen.findByRole("button", { name: "Group by LRQ" });
+    fireEvent.click(button);
+    const toggle = await waitFor(() => {
+      const el = screen.queryByRole("button", { name: /Local Ollama/ });
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        slot.container.querySelector('[data-sidebar-thread-id="thr_top"]'),
+      ).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Local Ollama/ }));
+    await waitFor(() =>
+      expect(
+        slot.container.querySelector('[data-sidebar-thread-id="thr_top"]'),
+      ).not.toBeNull(),
+    );
+  });
+});
+
+describe("useLrq pure helpers", () => {
+  it("exports the Non-LRQ bucket id", () => {
+    expect(LRQ_NON_GROUP_ID).toBe("lrq:__non__");
+  });
+});

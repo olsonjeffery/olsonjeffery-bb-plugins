@@ -19,6 +19,8 @@ import type { Spool } from "./spoolStore";
  * entry (Group By Section only). `label` is the resolved title: the lead's
  * custom `spoolTitle` when one exists, derived "Spool: <lead>" otherwise.
  */
+import { LRQ_NON_GROUP_ID } from "./useLrq";
+
 export interface SpoolGroupData {
   id: string;
   label: string;
@@ -64,6 +66,12 @@ export interface ThreadGroup {
   projectId: string | null;
   /** Set for section groups: target of drag-to-organize moves. */
   sectionId: string | null;
+  /** Set for LRQ buckets (Group By LRQ only): the LRQ the bucket shows. */
+  lrqId?: string | null;
+  /** The LRQ's color, for the bucket header's rail badge. */
+  lrqColor?: string | null;
+  /** The LRQ's resource line ("provider/model"), for the header. */
+  lrqResource?: string | null;
   /** Spool entries anchored in this section (Group By Section only). Their
    *  cards render INSIDE the section fold, above its thread rows. (The old
    *  standalone `spool` field is retired — no more spool top-level entry.) */
@@ -128,10 +136,24 @@ export function useThreadGroups(args: {
   threads: readonly PluginSidebarThread[];
   query: string;
   statusFilter: "all" | "live" | "waiting" | "failed" | "unread" | "pinned";
-  grouping: "time" | "project" | "section";
+  grouping: "time" | "project" | "section" | "lrq";
   projectOrder: readonly string[];
   projects: readonly PluginSidebarProject[];
   sections: readonly PluginSidebarSection[];
+  /** The LRQ plugin's queue state for this view (Group By LRQ only): every
+   *  configured LRQ and every parked thread's position. */
+  lrq?: {
+    buckets: readonly {
+      id: string;
+      name: string;
+      color: string | null;
+      resource: string | null;
+    }[];
+    positionsByThread: ReadonlyMap<
+      string,
+      { lrqId: string; index: number; topPool: boolean }
+    >;
+  };
   now: number;
   /** Show the fixed Active deck above the section list (a setting). */
   activeDeck?: boolean;
@@ -148,6 +170,7 @@ export function useThreadGroups(args: {
     projectOrder,
     projects,
     sections,
+    lrq,
     now,
     activeDeck = false,
     spools = [],
@@ -407,6 +430,12 @@ export function useThreadGroups(args: {
       members: PluginSidebarThread[],
       projectId: string | null = null,
       sectionId: string | null = null,
+      /** LRQ bucket fields (Group By LRQ only). */
+      lrqFields?: {
+        lrqId: string | null;
+        lrqColor?: string | null;
+        lrqResource?: string | null;
+      },
     ): ThreadGroup => {
       let total = 0;
       let unread = 0;
@@ -433,6 +462,7 @@ export function useThreadGroups(args: {
         failed,
         projectId,
         sectionId,
+        ...lrqFields,
       };
     },
     [countSubtree],
@@ -686,6 +716,76 @@ export function useThreadGroups(args: {
         .map((entry) => entry.group);
       if (shelfGroup) projectGroups.push(shelfGroup);
       return projectGroups;
+    }
+    if (grouping === "lrq") {
+      // Group By LRQ: every parked thread lands in its LRQ's bucket, in the
+      // queue's own order (the top pool's threads first — that is where the
+      // work runs); one bucket at the bottom holds every Non-LRQ thread.
+      // Roots that are not parked threads keep their family nesting; the
+      // queue order is the order the bucket's roots render in.
+      const byLrq = new Map<string, PluginSidebarThread[]>();
+      const nonLrq: PluginSidebarThread[] = [];
+      for (const root of rest) {
+        const info = lrq?.positionsByThread.get(root.id);
+        if (info) {
+          const list = byLrq.get(info.lrqId);
+          if (list) list.push(root);
+          else byLrq.set(info.lrqId, [root]);
+        } else {
+          nonLrq.push(root);
+        }
+      }
+      // Family members parked onto an LRQ join their LRQ too: a parked child
+      // lifts out of its parent's bucket into the queue's.
+      const ordered: ThreadGroup[] = [];
+      for (const bucket of lrq?.buckets ?? []) {
+        const list = byLrq.get(bucket.id) ?? [];
+        byLrq.delete(bucket.id);
+        if (list.length === 0) continue; // empty queues do not render
+        list.sort((a, b) => {
+          const ia = lrq!.positionsByThread.get(a.id)!;
+          const ib = lrq!.positionsByThread.get(b.id)!;
+          return ia.index - ib.index;
+        });
+        ordered.push(
+          assembleGroup(
+            `lrq:${bucket.id}`,
+            bucket.name,
+            "Spool",
+            list,
+            null,
+            null,
+            { lrqId: bucket.id, lrqColor: bucket.color, lrqResource: bucket.resource },
+          ),
+        );
+      }
+      // LRQs created since the last refresh still appear.
+      for (const [lrqId, list] of byLrq) {
+        list.sort((a, b) => {
+          const ia = lrq!.positionsByThread.get(a.id)!;
+          const ib = lrq!.positionsByThread.get(b.id)!;
+          return ia.index - ib.index;
+        });
+        ordered.push(
+          assembleGroup(`lrq:${lrqId}`, "LRQ", "Spool", list, null, null, {
+            lrqId,
+          }),
+        );
+      }
+      // The Non-LRQ bucket rides last, under every LRQ — but above the
+      // Settled shelf, which stays the list's final bucket in every view.
+      if (nonLrq.length > 0 || lrq?.buckets.length) {
+        ordered.push(
+          assembleGroup(
+            LRQ_NON_GROUP_ID,
+            "Non-LRQ Threads",
+            "Inbox",
+            nonLrq,
+          ),
+        );
+      }
+      if (shelfGroup) ordered.push(shelfGroup);
+      return ordered;
     }
     if (grouping === "section") {
       // Spool members never render as ordinary roots: they appear as flat

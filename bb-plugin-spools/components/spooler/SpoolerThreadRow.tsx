@@ -18,6 +18,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { type SpoolerThreadActions } from "./useThreadRowActions";
+import { type LrqRowInfo } from "./useLrq";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -328,6 +329,7 @@ function SpoolerThreadRowImpl({
   listFiltersArchived = true,
   hasChildren = false,
   isShortcutTarget,
+  lrq = null,
 }: {
   thread: PluginSidebarThread;
   depth: number;
@@ -385,6 +387,10 @@ function SpoolerThreadRowImpl({
    * its rows mounted until its animation ends.
    */
   isShortcutTarget: boolean;
+  /** Group By LRQ only: the thread's parked position. Non-null tints the
+   *  row as an LRQ member; `topPool` (active in the queue's working set)
+   *  adds the running-tone wash, the queue's colour in the rail. */
+  lrq?: LrqRowInfo | null;
 }) {
   const { hasUnsubmittedDraft } = useSidebarThreadDraft(thread.id);
   const rowStatus = useSidebarThreadRowStatus(thread.id);
@@ -1145,6 +1151,8 @@ function SpoolerThreadRowImpl({
         done && "spooler-row-done",
         collapsed && "spooler-row-collapsed",
         detailsOpen && "spooler-row-open",
+        lrq && "spooler-row-lrq",
+        lrq?.topPool && "spooler-row-lrq-top",
       )}
       ref={rowRef}
       onFocusCapture={() => setRowFocusWithin(true)}

@@ -4,6 +4,20 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.17.0 — 2026-12-13
+
+### Added
+- **Group By LRQ.** With the Linear Resource Queue plugin (bb-plugin-lrq)
+  installed, the Grouping widget gains a fourth mode: the sidebar lists every
+  parked thread in its LRQ's own bucket — the LRQ's name, color dot and
+  resource line in a collapsible header, rows in the queue's order (the top
+  pool first), and the top pool's rows tinted with the running tone (the
+  queue's working set). One "Non-LRQ Threads" bucket rides at the bottom,
+  above the Settled shelf. The queue state is one batch `listLrqs` read,
+  refreshed on the plugin's `lrq-changed` channel and reconciled on
+  reconnect; everything degrades to the other groupings when the plugin is
+  absent.
+
 ## 0.16.1 — 2026-11-16
 
 ### Changed

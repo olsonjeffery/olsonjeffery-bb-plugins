@@ -39,6 +39,7 @@ import {
   type PluginSidebarThread,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
+import { z } from "zod";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -62,6 +63,12 @@ import {
   GroupHeader,
   SortableGroupSection,
 } from "./SpoolerGroupHeader";
+import {
+  LRQ_NON_GROUP_ID,
+  useLrqAvailability,
+  useLrqQueueState,
+  type LrqSdkClient,
+} from "./useLrq";
 import { SpoolerMenu, type SpoolerMenuItem } from "./SpoolerMenu";
 import { UnspoolConfirmDialog } from "./UnspoolConfirmDialog";
 import { useArrivals } from "./useArrivals";
@@ -103,7 +110,15 @@ import {
 void preloadExtendedIcons().catch(() => undefined);
 
 type LifecycleFilter = "active" | "archived" | "all";
-type Grouping = "time" | "project" | "section";
+type Grouping = "time" | "project" | "section" | "lrq";
+/** Group By LRQ: one parked thread's queue position, resolved from the LRQ
+ *  plugin's batch status read. `topPool` tints the row — the top pool is
+ *  where the queue's work actually runs. */
+export interface LrqRowInfo {
+  lrqId: string;
+  index: number;
+  topPool: boolean;
+}
 /** Stored ids keep `live`/`waiting`; only the labels changed (Working/Needs
  *  you). `failed` is new. `pinned` exists only as a smart view. */
 export type StatusFilter =
@@ -239,6 +254,7 @@ function renderSubtree(
     groupProjectId: string | null,
     isLastChild: boolean,
     hidden: boolean,
+    lrqRow?: LrqRowInfo | null,
   ) => ReactNode,
   children: Map<string, PluginSidebarThread[]>,
   groupProjectId: string | null,
@@ -246,10 +262,12 @@ function renderSubtree(
   isLastChild: boolean,
   /** Inside a closing group or family fold: still mounted, no longer shown. */
   hidden: boolean,
+  /** Group By LRQ: the thread's LRQ position marker for the row's tone. */
+  lrq?: LrqRowInfo | null,
 ): ReactNode {
   const kids = depth > 25 ? [] : (children.get(thread.id) ?? []);
   const folded = collapsedIds.has(thread.id);
-  const rowNode = renderRow(thread, depth, groupProjectId, isLastChild, hidden);
+  const rowNode = renderRow(thread, depth, groupProjectId, isLastChild, hidden, lrq);
   const node = (
     <Fragment key={thread.id}>
       {rowNode}
@@ -266,6 +284,7 @@ function renderSubtree(
                 collapsedIds,
                 index === kids.length - 1,
                 hidden || folded,
+                lrq,
               ),
             )
           }
@@ -300,7 +319,7 @@ export function SpoolerThreadList({
   const [grouping, setGrouping] = useState<Grouping>(() =>
     // Section grouping is the shipped default: it is the organizing view this
     // sidebar is built around; an explicit stored choice still wins.
-    readStored(GROUPING_KEY, "section", ["time", "project", "section"]),
+    readStored(GROUPING_KEY, "section", ["time", "project", "section", "lrq"]),
   );
   /** Collapsed filters: the header shrinks to one line — the search bar
    *  (with the toggle chevron riding its right edge) plus the Grouping
@@ -457,6 +476,21 @@ export function SpoolerThreadList({
     experimental_archived,
   } = experimental_useSidebarThreads(lifecyclesParam);
   const sdk = useSdk();
+
+  // The LRQ integration (bb-plugin-lrq): availability is the installed
+  // plugin row itself, the queue state is one batch status read over the
+  // live thread set, and every write publishes the plugin's "lrq-changed"
+  // channel — which refreshes the read and reconnect reconciles.
+  const lrqAvailability = useLrqAvailability(
+    sdk as unknown as LrqSdkClient | null,
+  );
+  const lrq = useLrqQueueState(
+    sdk as unknown as LrqSdkClient | null,
+    threads,
+    lrqAvailability,
+    grouping,
+  );
+  const lrqAvailable = lrqAvailability !== null;
   const navigate = useBbNavigate();
   const runtimePluginId = experimental_usePluginId();
 
@@ -600,6 +634,7 @@ export function SpoolerThreadList({
     projectOrder,
     projects,
     sections,
+    lrq,
     now,
     activeDeck: grouping === "section" && settings.activeDeck,
     spools: spoolStore.spools,
@@ -1758,6 +1793,7 @@ export function SpoolerThreadList({
       groupProjectId: string | null,
       isLastChild: boolean,
       hidden: boolean,
+      lrqRow?: LrqRowInfo | null,
     ) => {
       const kidCount = (shownChildren.get(thread.id) ?? []).length;
       const counts = kidCount > 0 ? countSubtree(thread) : null;
@@ -1846,6 +1882,7 @@ export function SpoolerThreadList({
           listFiltersArchived={lifecycle !== "all"}
           hasChildren={(childrenOf.get(thread.id)?.length ?? 0) > 0}
           isShortcutTarget={!hidden}
+          lrq={lrqRow ?? null}
         />
       );
     },
@@ -1980,6 +2017,9 @@ export function SpoolerThreadList({
                     collapseIds,
                     index === group.roots.length - 1,
                     isCollapsed,
+                    grouping === "lrq"
+                      ? lrq.infoFor(root.id)
+                      : null,
                   ),
                 )}
                 {spoolCards}
@@ -2020,6 +2060,15 @@ export function SpoolerThreadList({
         ? sectionIconOf(sectionStyleMap, group.sectionId)
         : null;
 
+      // Group By LRQ: the bucket's LRQ (null on the Non-LRQ bucket) draws its
+      // color + resource name in the header's rail slot.
+      const lrqRail = grouping === "lrq"
+        ? (group.lrqId ? lrq.bucketById.get(group.lrqId) ?? null : null)
+        : null;
+      const lrqBucket = grouping === "lrq"
+        ? (group.lrqId != null || group.id === LRQ_NON_GROUP_ID)
+        : false;
+
       const plainSection = (
         <section
           key={group.id}
@@ -2040,6 +2089,7 @@ export function SpoolerThreadList({
             onContextMenu={groupContextMenuStrict}
             titleRight={grouping === "section"}
             railIcon={sectionRailIcon}
+            lrq={lrqRail}
             onNewThread={
               group.projectId
                 ? () => handleNewThreadInProject(group.projectId!)
@@ -2072,6 +2122,7 @@ export function SpoolerThreadList({
       grouping,
       sectionStyleMap,
       activeThreadId,
+      lrq,
     ],
   );
 
@@ -2146,6 +2197,21 @@ export function SpoolerThreadList({
       >
         <Icon name="Folder" aria-hidden="true" />
       </button>
+      {lrqAvailable ? (
+        <button
+          type="button"
+          aria-pressed={grouping === "lrq"}
+          aria-label="Group by LRQ"
+          title="Group by LRQ — every parked thread, in its queue's order"
+          className={cn(
+            "spooler-segmented-button spooler-segmented-icon",
+            grouping === "lrq" && "spooler-segmented-button-active",
+          )}
+          onClick={() => selectGrouping("lrq")}
+        >
+          <Icon name="Spool" aria-hidden="true" />
+        </button>
+      ) : null}
     </>
   );
 

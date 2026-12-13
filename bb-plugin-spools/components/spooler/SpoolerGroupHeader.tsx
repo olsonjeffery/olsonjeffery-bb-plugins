@@ -48,6 +48,9 @@ interface HeaderProps {
   /** Sections mode: the stored icon value for this section (builtin or a
    *  literal pasted glyph); null renders an empty rail. */
   railIcon?: string | null;
+  /** LRQ mode: the bucket's LRQ — its color paints a dot in the rail and
+   *  the resource line joins the caption as a quiet suffix. */
+  lrq?: { color: string | null; resource: string | null; name: string } | null;
   /** Drag-to-reorder affordance; only project grouping supplies these. */
   drag?: {
     attributes: ReturnType<typeof useSortable>["attributes"];
@@ -70,6 +73,7 @@ export function GroupHeader({
   onNewThread,
   titleRight = false,
   railIcon = null,
+  lrq = null,
   drag,
 }: HeaderProps) {
   const counts =
@@ -107,7 +111,14 @@ export function GroupHeader({
           className="spooler-group-chevron"
         />
         <span className="spooler-group-rail" aria-hidden="true">
-          {titleRight && railIcon ? (
+          {lrq ? (
+            // The LRQ's color rides as a dot (the bucket's identity, the way
+            // a section's icon does); unknown color reads as a quiet dot.
+            <span
+              className="spooler-lrq-dot"
+              style={lrq.color ? { background: lrq.color } : undefined}
+            />
+          ) : titleRight && railIcon ? (
             <SectionIconGlyph raw={railIcon} className="spooler-group-rail-glyph" />
           ) : titleRight ? (
             // Sections with no stored icon show nothing except the fixed
@@ -120,6 +131,11 @@ export function GroupHeader({
           )}
         </span>
         <span className="spooler-group-label">{group.label}</span>
+        {lrq?.resource ? (
+          <span className="spooler-lrq-resource" title={lrq.resource}>
+            {lrq.resource}
+          </span>
+        ) : null}
         <span className="spooler-group-total">{group.total}</span>
       </button>
       {isCollapsed ? (

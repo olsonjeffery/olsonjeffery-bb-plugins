@@ -1460,6 +1460,44 @@ a.spooler-row-main:hover {
   color: var(--muted-foreground);
 }
 
+/* Group By LRQ: a parked row carries a quiet LRQ tint; the TOP-POOL rows —
+   the queue's working set, where the activity runs — get the running tone's
+   wash. The bucket header's rail carries the LRQ's own color as a dot. */
+.spooler-row-lrq > .spooler-row-main {
+  background: var(
+    --surface-muted,
+    color-mix(in srgb, var(--muted) 30%, transparent)
+  );
+}
+
+.spooler-row-lrq-top > .spooler-row-main {
+  background: color-mix(
+    in srgb,
+    var(--success) 10%,
+    transparent
+  );
+  box-shadow: inset 2px 0 0 var(--success);
+}
+
+.spooler-lrq-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--subtle-foreground, var(--muted-foreground));
+}
+
+.spooler-lrq-resource {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  color: var(--subtle-foreground, var(--muted-foreground));
+}
+
 .spooler-row-sub-push {
   flex: 1 1 0;
   min-width: 12px;
