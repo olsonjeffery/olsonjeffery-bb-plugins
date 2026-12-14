@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 — 2026-12-13
+
+- **A blocked thread is inert until the user intervenes.** Blocking now
+  DETACHES the LRQ's assigned Outcome from the thread, so no Outcome
+  evaluates an inactive thread (blocked and Outcome judgment are
+  orthogonal). Unblocking — the user's next message, `bb lrq unblock`, or
+  the RPC — re-arms the LRQ's CURRENT assignment, including one the user
+  picked while the thread was blocked (a roster Outcome change never arms
+  onto a blocked thread). 4 new tests; typecheck + build green.
+
 ## 0.5.0 — 2026-12-13
 
 - **Blocked / inactive threads.** A parked thread can now be blocked: it

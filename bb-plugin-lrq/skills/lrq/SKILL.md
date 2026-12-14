@@ -91,11 +91,16 @@ Spools' Group By LRQ (as an italic "Blocked/Inactive" row) — but:
   around it. An LRQ whose every thread is blocked idles until one is
   unblocked;
 - the admission hook holds its rows;
+- it is **inert until the user intervenes**: the LRQ's attached Outcome
+  detaches with it, so no Outcome evaluates an inactive thread (blocked and
+  Outcome judgment are orthogonal); unblocking re-arms the LRQ's CURRENT
+  assignment;
 - the user's next message to it (or `bb lrq unblock`) clears the state and
   returns it to the **BACK** of the queue, from where it re-earns a top-pool
   slot through the ordinary FIFO and continues.
 
-Auto-block paths (the thread also raises the needs-attention notice):
+Manual paths first, then auto-block (the thread also raises the
+needs-attention notice):
 
 - a parked top-pool thread asks the user a question (`interaction.pending`)
   — blocked as "waiting for your input";

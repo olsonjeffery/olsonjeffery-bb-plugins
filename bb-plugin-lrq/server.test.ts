@@ -639,6 +639,58 @@ describe("the LRQ server", () => {
     expect(row["notice"]).toMatchObject({ message: expect.stringContaining("needs a decision") });
   });
 
+  // — A blocked thread is INERT until the user intervenes: the LRQ's
+  // attached Outcome detaches with it (no Outcome evaluates an inactive
+  // thread — blocked and Outcome judgment are orthogonal), and unblocking
+  // re-arms the LRQ's CURRENT assignment. —
+
+  it("blocking detaches the LRQ's Outcome; unblocking re-arms it", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    expect(host.attachments.has("th_a")).toBe(false);
+    await rpc(host, "unblockThread", { threadId: "th_a" });
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+  });
+
+  it("unblocking re-arms the Outcome the user picked while the thread was blocked", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    expect(host.attachments.has("th_a")).toBe(false);
+    // The user swaps the Outcome while the thread is blocked: the blocked
+    // thread stays inert — the new Outcome does not arm onto it.
+    await rpc(host, "saveLrq", { lrq: { ...lrq, outcomeId: "oc_2" } });
+    await settle();
+    expect(host.attachments.has("th_a")).toBe(false);
+    // Unblocking re-arms the CURRENT assignment.
+    await rpc(host, "unblockThread", { threadId: "th_a" });
+    expect(host.attachments.get("th_a")).toEqual(["oc_2"]);
+  });
+
+  it("re-blocking an already blocked thread re-detaches nothing", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    expect(host.attachments.has("th_a")).toBe(false);
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "still stalled" });
+    expect(host.attachments.has("th_a")).toBe(false);
+  });
+
+  it("an LRQ without an Outcome blocks and unblocks with no attachments", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    expect(host.attachments.has("th_a")).toBe(false);
+    await rpc(host, "unblockThread", { threadId: "th_a" });
+    expect(host.attachments.has("th_a")).toBe(false);
+  });
+
   it("blocking a thread that is not parked fails legibly", async () => {
     const result = await host.harness.behavior.runCli(["block", "th_a"]).catch((error: unknown) => error as { exitCode?: number });
     expect((result as { exitCode?: number }).exitCode).not.toBe(0);

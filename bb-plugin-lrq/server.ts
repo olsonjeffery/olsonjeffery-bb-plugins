@@ -159,11 +159,15 @@ export default async function plugin(bb: BbPluginApi) {
     // The Outcome changed: reconcile every parked thread's attachment so the
     // threads always carry exactly the LRQ's assigned Outcome (the triggers
     // on the Outcomes themselves do the judging — the LRQ never runs them).
+    // BLOCKED threads stay inert: their attachment was already detached at
+    // block time and does not re-arm until the user unblocks them.
     if (previousOutcomeId !== lrq.outcomeId) {
       for (const entry of await listEntries()) {
         if (entry.lrqId !== lrq.id) continue;
         if (previousOutcomeId !== null) await detachOutcomeFrom(entry.threadId, previousOutcomeId);
-        if (lrq.outcomeId !== null) await attachOutcomeTo(entry.threadId, lrq.outcomeId);
+        if (lrq.outcomeId !== null && entry.blocked !== true) {
+          await attachOutcomeTo(entry.threadId, lrq.outcomeId);
+        }
       }
     }
     return lrq;
@@ -266,7 +270,10 @@ export default async function plugin(bb: BbPluginApi) {
   /**
    * Block a parked thread: it stays parked in its LRQ, but the scheduler
    * skips it (it holds no top-pool slot), the dispatch hook holds its rows,
-   * and any in-flight turn halts — inactive until the user acts.
+   * and any in-flight turn halts — inactive until the user acts. The LRQ's
+   * attached Outcome DETACHES with it: a blocked thread is inert until the
+   * user intervenes, and no Outcome evaluates it in the meantime (blocked
+   * and Outcome judgment are orthogonal; the attachment re-arms on unblock).
    */
   async function blockThread(threadId: string, reason: string): Promise<LrqEntry> {
     const row = await parkedRow(threadId);
@@ -278,7 +285,13 @@ export default async function plugin(bb: BbPluginApi) {
     if (entry === null) {
       throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
     }
-    if (entry.blocked !== true) await haltThread(threadId);
+    if (entry.blocked !== true) {
+      await haltThread(threadId);
+      const lrq = await readLrq(lrqId);
+      if (lrq !== null && lrq.outcomeId !== null) {
+        await detachOutcomeFrom(threadId, lrq.outcomeId);
+      }
+    }
     const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
       [key: string]: JsonValue;
     };
@@ -333,6 +346,13 @@ export default async function plugin(bb: BbPluginApi) {
         queuedAt: Date.now(),
       } as { [key: string]: JsonValue },
     });
+    // The LRQ's Outcome re-arms with the thread: it was detached on block
+    // (an inactive thread carries no judgment), so unblocking re-attaches
+    // the LRQ's CURRENT assignment — including one the user picked while
+    // the thread was blocked.
+    if (lrq !== null && lrq.outcomeId !== null) {
+      await attachOutcomeTo(threadId, lrq.outcomeId);
+    }
     nudgedAt.delete(nudgeKey(lrqId, threadId));
     nudgeTimes.delete(threadId);
     bb.log.info(`unblocked ${threadId}: re-queued at the back of lrq ${lrqId} (position ${position})`);
