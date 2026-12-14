@@ -59,7 +59,9 @@ A thread list you can read at a glance, for BB.
   Linear Resource Queue's own bucket — name, a queue-bucket glyph carrying
   the LRQ's color, and resource in a collapsible
   header, rows in queue order with the top pool
-  tinted as the queue's working set — and a Non-LRQ Threads bucket at the
+  tinted as the queue's working set — blocked/inactive threads (set aside
+  pending user activity) render as a read-only italic row whose sub-head is
+  the static text "Blocked/Inactive" — and a Non-LRQ Threads bucket at the
   bottom. Spools reads the queue (`listLrqs`, the `lrq-changed` channel); the
   LRQ plugin owns every mutation.
 - **An Active deck** (off via its setting, on by default): a pinned caption

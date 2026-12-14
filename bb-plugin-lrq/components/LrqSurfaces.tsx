@@ -23,6 +23,8 @@ export interface LrqAssignment {
   lrqColor: string | null;
   topPoolSize: number | null;
   resolution: string | null;
+  /** Blocked / inactive: set aside pending user activity. */
+  blocked?: boolean;
 }
 
 /**

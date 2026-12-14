@@ -597,6 +597,7 @@ function SpoolerThreadRowImpl({
     onCommit: runSwipeAction,
   });
 
+  const lrqBlocked = lrq?.blocked === true;
   const visual: StatusVisual = statusVisualFor(thread.indicator);
   const needsUser = thread.indicator === "waiting-for-input";
   const failed =
@@ -916,7 +917,20 @@ function SpoolerThreadRowImpl({
   // RIGHT-justified — on the right. Project truncates first; the same
   // geometry serves the collapsed and the expanded box, so the outer row
   // never duplicates or jams next to the panel.
-  const subHeadNode = (
+  const subHeadNode = lrqBlocked ? (
+    // Blocked / inactive in Group By LRQ: the second line is a single static
+    // coded text — no status glyph, no provider/model, no activity time —
+    // and the row renders read-only (the CSS dims and italics the title).
+    <span className="spooler-row-sub">
+      <span className="spooler-row-sub-left">
+        <span className="spooler-row-sub-blocked" title="Blocked/inactive — it returns to the back of its LRQ on your next message">
+          Blocked/Inactive
+        </span>
+      </span>
+      <span className="spooler-row-sub-push" />
+      <span className="spooler-row-sub-right" />
+    </span>
+  ) : (
     <span className="spooler-row-sub">
       <span className="spooler-row-sub-left">
         {statusGlyphNode}
@@ -1153,6 +1167,7 @@ function SpoolerThreadRowImpl({
         detailsOpen && "spooler-row-open",
         lrq && "spooler-row-lrq",
         lrq?.topPool && "spooler-row-lrq-top",
+        lrq?.blocked && "spooler-row-lrq-blocked",
       )}
       ref={rowRef}
       onFocusCapture={() => setRowFocusWithin(true)}

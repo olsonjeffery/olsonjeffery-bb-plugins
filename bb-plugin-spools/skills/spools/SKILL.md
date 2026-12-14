@@ -193,7 +193,10 @@ collapsed and expanded, so the outer row never duplicates the panel:
   every parked thread in its LRQ's own bucket — the LRQ's name, a
   queue-bucket glyph with the LRQ's color riding beneath it, and the
   resource line in the collapsible header, rows in the queue's order (the top
-  pool first, tinted with the running tone as the queue's working set) — and
+  pool first, tinted with the running tone as the queue's working set;
+  BLOCKED/inactive threads — set aside pending user activity — render as a
+  read-only italic row whose sub-head is the static text "Blocked/Inactive",
+  and never take the top-pool tint) — and
   one **Non-LRQ Threads** bucket rides at the bottom, above the Settled shelf.
   The parked positions are one core bulk per-thread metadata read of the LRQ
   plugin's own `lrq` key (the same `experimental_listPluginMetadata` route the

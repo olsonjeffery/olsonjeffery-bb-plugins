@@ -2,16 +2,15 @@
 
 Throttle a stack of threads: park threads into an LRQ (a FIFO bucket), run
 only the top of its queue at a time on a designated provider + model, and
-let an attached Outcome decide keep / done / failed per thread.
+let an attached Outcome decide keep / done / failed per thread. A parked
+thread can be **blocked** (inactive — set aside pending user activity); it
+stays parked but holds no top-pool slot, and the user's next message returns
+it to the back of the queue.
 
-Depends on the **Outcomes** plugin (the Outcome library it polls; its side
-effects resolve threads through `bb lrq`); the **Personas** plugin is
-optional (a persona binding per LRQ).
-
-A thread's own Outcomes win over the queue's: when a parked thread carries
-attached Outcomes (directly, or through its persona) that share a trigger
-with the LRQ's Outcome, the LRQ's Outcome yields on that thread — its armed
-triggers judge it instead.
+Depends on the **Outcomes** plugin (the LRQ attaches its Outcome to every
+parked thread, so the Outcome's own triggers judge it; its side effects
+resolve threads through `bb lrq`); the **Personas** plugin is optional (a
+persona binding per LRQ).
 
 ## Install
 

@@ -2,8 +2,9 @@
 // Queue on the plugin's settings page (there is no sidebar; the settings page
 // IS the UI). Each card carries the CRUD fields — name, color, top-pool
 // size, the provider+model resource, the optional persona, and the Outcomes
-// plugin Outcome + poll interval — plus the live FIFO queue it owns, with
-// move-to-top and shift-out per row.
+// plugin Outcome the LRQ attaches to every parked thread (the Outcome's own
+// triggers judge them) — plus the live FIFO queue it owns, with move-to-top
+// and shift-out per row.
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button.js";
@@ -12,7 +13,8 @@ import { Label } from "@/components/ui/label.js";
 import { NativeSelect } from "@/components/ui/native-select.js";
 import { useLrqQuery, useLrqRpc, rpcErrorMessage } from "@/components/use-lrq.js";
 import { randomId, randomColorFrom } from "@/components/shapes.js";
-import { LRQ_COLORS, readableTextOn, type Lrq } from "@/lrq.js";import type { LrqSummary, ResourceOption, OutcomeOption, OutcomeOverrideNote } from "@/contract.js";
+import { LRQ_COLORS, readableTextOn, type Lrq } from "@/lrq.js";
+import type { LrqSummary, ResourceOption, OutcomeOption } from "@/contract.js";
 
 interface LrqCardProps {
   summary: LrqSummary | null;
@@ -32,7 +34,6 @@ interface Draft {
   model: string;
   personaId: string | null;
   outcomeId: string | null;
-  outcomeIntervalMinutes: number;
 }
 
 function draftFromLrq(lrq: Lrq): Draft {
@@ -45,7 +46,6 @@ function draftFromLrq(lrq: Lrq): Draft {
     model: lrq.resource.model,
     personaId: lrq.personaId,
     outcomeId: lrq.outcomeId,
-    outcomeIntervalMinutes: lrq.outcomeIntervalMinutes,
   };
 }
 
@@ -59,7 +59,6 @@ function draftFromResource(option: ResourceOption | undefined): Draft {
     model: option?.model ?? "",
     personaId: null,
     outcomeId: null,
-    outcomeIntervalMinutes: 15,
   };
 }
 
@@ -191,7 +190,6 @@ function LrqEditor({
           resource: { providerId: draft.providerId, model: draft.model },
           personaId: draft.personaId,
           outcomeId: draft.outcomeId,
-          outcomeIntervalMinutes: draft.outcomeIntervalMinutes,
         },
       });
       onSaved();
@@ -270,7 +268,7 @@ function LrqEditor({
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <div>
           <Label className="mb-1 block text-xs">Persona (optional)</Label>
           <NativeSelect
@@ -298,19 +296,8 @@ function LrqEditor({
               </option>
             ))}
           </NativeSelect>
-        </div>
-        <div>
-          <Label className="mb-1 block text-xs">Outcome poll interval (minutes)</Label>
-          <Input
-            type="number"
-            min={1}
-            value={draft.outcomeIntervalMinutes}
-            onChange={(event) =>
-              setDraft({ ...draft, outcomeIntervalMinutes: Math.max(1, Number(event.target.value) || 1) })
-            }
-          />
           <p className="mt-1 text-[10px] text-muted-foreground">
-            The Outcome also runs whenever a parked thread&apos;s turn ends — this is the interval floor on top of that.
+            Attached to every parked thread — the Outcome&apos;s own triggers judge it (turn end, agent questions, hangs).
           </p>
         </div>
       </div>
@@ -343,7 +330,6 @@ function LrqCard({
   const [error, setError] = useState<string | null>(null);
   const lrq = summary.lrq;
   const outcome = outcomes.find((option) => option.id === lrq.outcomeId);
-  const overrides: OutcomeOverrideNote[] = summary.overrides ?? [];
   const resource = resources.find(
     (option) => option.providerId === lrq.resource.providerId && option.model === lrq.resource.model,
   );
@@ -376,7 +362,7 @@ function LrqCard({
           <p className="truncate text-xs text-muted-foreground">
             top pool {lrq.topPoolSize} · {resource ? `${resource.providerName} / ${resource.displayName}` : `${lrq.resource.providerId} / ${lrq.resource.model}`}
             {lrq.personaId !== null ? ` · persona ${personas.find((p) => p.id === lrq.personaId)?.name ?? lrq.personaId}` : ""}
-            {outcome !== undefined ? ` · outcome "${outcome.name}" every ${lrq.outcomeIntervalMinutes}m` : lrq.outcomeId !== null ? " · outcome (missing)" : ""}
+            {outcome !== undefined ? ` · outcome "${outcome.name}" attached to every parked thread` : lrq.outcomeId !== null ? " · outcome (missing)" : ""}
           </p>
         </div>
         <Button size="sm" variant="ghost" onClick={onEdit}>
@@ -408,8 +394,18 @@ function LrqCard({
               className="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-state-hover"
             >
               <span className="w-6 shrink-0 text-right text-xs text-muted-foreground">{index + 1}</span>
-              <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-              {index < lrq.topPoolSize && entry.resolution === null && (
+              <span className={`min-w-0 flex-1 truncate ${entry.blocked ? "italic text-muted-foreground" : ""}`}>
+                {entry.title}
+              </span>
+              {entry.blocked ? (
+                <span
+                  className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                  title={entry.blockedReason ?? "Blocked/inactive — it returns to the back of the queue on user activity"}
+                >
+                  blocked
+                </span>
+              ) : null}
+              {index < lrq.topPoolSize && entry.resolution === null && !entry.blocked && (
                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                   top pool
                 </span>
@@ -446,22 +442,6 @@ function LrqCard({
             </li>
           ))}
         </ul>
-        {summary.outcome !== null && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {summary.outcome.running
-              ? "Outcome run in flight for this LRQ — the timer resets when it finishes."
-              : summary.outcome.nextRunAt !== null
-                ? `Outcome next polls ${new Date(summary.outcome.nextRunAt).toLocaleTimeString()}.`
-                : "Outcome armed; it polls on the next sweep."}
-          </p>
-        )}
-        {overrides.length > 0 && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            The LRQ outcome yields on {overrides.length} thread{overrides.length === 1 ? "" : "s"} judged by their own attached outcomes:
-            {overrides.map((note) => ` ${note.threadId} (triggers ${note.sharedTriggerKinds.join(", ")})`).join(",")}
-            .
-          </p>
-        )}
         {error !== null && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
     </div>

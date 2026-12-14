@@ -27,6 +27,8 @@ function makeHost(threads: FakeThread[] = []) {
   const queued = new Map<string, Array<Record<string, unknown>>>();
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
   const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
+  /** Completed run records the Outcomes library reports (runId → row). */
+  const outcomeRunsStore = new Map<string, { threadId: string | null; startedAt: number }>();
   /** Thread-attached outcome ids (the Outcomes plugin's attachment store). */
   const attachments = new Map<string, string[]>();
   /** Outcome id → trigger rules (the Outcomes library's definitions). */
@@ -35,13 +37,6 @@ function makeHost(threads: FakeThread[] = []) {
   ]);
   /** Persona id → attached outcome ids (the Personas plugin's binding). */
   const personaOutcomes = new Map<string, string[]>([]);
-  /** When armed, the outcomes `execute` RPC blocks until released. */
-  let outcomeGateArmed = false;
-  let releaseOutcomeGate: (() => void) | null = null;
-  const waitForOutcomeGate = () =>
-    new Promise<void>((resolve) => {
-      releaseOutcomeGate = resolve;
-    });
   const { bb, harness } = createFakePluginHost({
     pluginId: "lrq",
     sdk: {
@@ -131,8 +126,29 @@ function makeHost(threads: FakeThread[] = []) {
           }
           if (pluginId === "outcomes" && method === "execute") {
             outcomeRuns.push((input ?? {}) as { id?: string; threadId?: string; cause?: string });
-            if (outcomeGateArmed) await waitForOutcomeGate();
             return { run: { id: "run_1", status: "success", slotLabel: "done" } };
+          }
+          if (pluginId === "outcomes" && method === "attachOutcome") {
+            const ids = attachments.get((input as { threadId: string }).threadId) ?? [];
+            const outcomeId = (input as { outcomeId: string }).outcomeId;
+            if (!ids.includes(outcomeId)) attachments.set((input as { threadId: string }).threadId, [...ids, outcomeId]);
+            return { attached: true };
+          }
+          if (pluginId === "outcomes" && method === "detachOutcome") {
+            const threadId = (input as { threadId: string }).threadId;
+            const outcomeId = (input as { outcomeId: string }).outcomeId;
+            const ids = attachments.get(threadId) ?? [];
+            const next = ids.filter((id) => id !== outcomeId);
+            if (next.length === 0) attachments.delete(threadId);
+            else attachments.set(threadId, next);
+            return { attached: false };
+          }
+          if (pluginId === "outcomes" && method === "listRuns") {
+            const outcomeId = (input as { outcomeId?: string } | undefined)?.outcomeId;
+            void outcomeId;
+            return {
+              runs: [...outcomeRunsStore.entries()].map(([id, row]) => ({ id, ...row })),
+            };
           }
           if (pluginId === "personas" && method === "listPersonas") {
             return {
@@ -151,16 +167,10 @@ function makeHost(threads: FakeThread[] = []) {
     queued,
     sent,
     outcomeRuns,
+    outcomeRunsStore,
     attachments,
     outcomeTriggers,
     personaOutcomes,
-    setOutcomeGate: (armed: boolean) => {
-      outcomeGateArmed = armed;
-      if (!armed) {
-        releaseOutcomeGate?.();
-        releaseOutcomeGate = null;
-      }
-    },
   };
 }
 
@@ -488,56 +498,66 @@ describe("the LRQ server", () => {
     ).toBe(true);
   });
 
-  // — Turn-end outcome run: the LRQ judges a parked thread the moment its
-  // turn ends, on top of the interval poll — so the queue never loops start
-  // nudges against a thread with no work left. —
+  // — The Outcome attachment: the LRQ's assigned Outcome rides the parked
+  // threads through the Outcomes plugin's own attachment store — its own
+  // triggers judge them, as with every other use of Outcomes. —
 
-  it("a top-pool thread going idle runs the LRQ's Outcome at turn end", async () => {
+  it("parking a thread attaches the LRQ's Outcome to it", async () => {
     const lrq = await saveLrq(host, { outcomeId: "oc_1" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    host.outcomeRuns.length = 0; // drop the poll the park may have kicked
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_a" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(
-      host.outcomeRuns.some(
-        (run) => run.threadId === "th_a" && run.cause === "lrq turn-end" && run.id === "oc_1",
-      ),
-    ).toBe(true);
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
   });
 
-  it("a queued (non-top-pool) thread going idle does not trigger the turn-end run", async () => {
+  it("an LRQ without an Outcome attaches nothing", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    expect(host.attachments.has("th_a")).toBe(false);
+  });
+
+  it("shifting a thread out detaches the LRQ's Outcome", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    await rpc(host, "shiftOut", { threadId: "th_a" });
+    expect(host.attachments.has("th_a")).toBe(false);
+  });
+
+  it("a thread's own attachments survive the shift; the LRQ's does not", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    host.attachments.set("th_a", ["oc_2"]); // attached before the park
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_2", "oc_1"]);
+    await rpc(host, "shiftOut", { threadId: "th_a" });
+    expect(host.attachments.get("th_a")).toEqual(["oc_2"]);
+  });
+
+  it("saving a different Outcome reconciles every parked thread's attachment", async () => {
     const lrq = await saveLrq(host, { outcomeId: "oc_1" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_b" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(host.outcomeRuns).toHaveLength(0);
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    await rpc(host, "saveLrq", { lrq: { ...lrq, outcomeId: "oc_2" } });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_2"]);
+    expect(host.attachments.get("th_b")).toEqual(["oc_2"]);
   });
 
-  it("an LRQ without an Outcome does not run anything at turn end", async () => {
-    await saveLrq(host);
-    await rpc(host, "pushOnto", { lrqId: "", threadId: "th_a" }).catch(() => undefined);
-    const lrq = (await rpc(host, "listLrqs", null)).lrqs[0]!;
-    await rpc(host, "pushOnto", { lrqId: lrq.lrq.id, threadId: "th_a" });
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_a" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(host.outcomeRuns).toHaveLength(0);
+  it("deleting the LRQ detaches its Outcome from the unparked threads", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "deleteLrq", { id: lrq.id });
+    expect(host.attachments.has("th_a")).toBe(false);
   });
 
-  // — The churn guard: the queue never restarts a thread over an Outcome
-  // run it started itself, and never repeats a nudge whose turn or
-  // resolution has not landed yet. —
+  // — The churn guard: the queue never restarts a thread right after its
+  // Outcome judged it, and never repeats a nudge whose turn or resolution
+  // has not landed yet. —
 
   it("never nudges a top-pool thread the outcome just marked done", async () => {
     const lrq = await saveLrq(host, { outcomeId: "oc_1" });
@@ -549,32 +569,43 @@ describe("the LRQ server", () => {
     expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
   });
 
-  it("holds the start nudge while an Outcome run is in flight", async () => {
+  it("holds the start nudge right after the thread's Outcome ran against it", async () => {
     const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    // Queued work counts as work: the park itself never sends a nudge, so
+    // the only gate input below is the run's recency.
+    host.queued.set("th_a", [makeQueueEntry({ threadId: "th_a" })] as never);
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "keep"]);
-    host.sent.length = 0;
-
-    // A blocked interval poll: the LRQ's run state flips to running.
-    host.setOutcomeGate(true);
-    const poll = host.harness.behavior.runSchedule("lrq-sweep");
     await settle();
-
-    // Mid-poll: idle and nothing queued, but the run is in flight — no nudge.
+    host.sent.length = 0;
+    host.queued.set("th_a", [] as never);
+    // The Outcomes library reports a run against this thread that just
+    // finished: its verdict may still be landing, so the nudge holds.
+    host.outcomeRunsStore.set("run_1", { threadId: "th_a", startedAt: Date.now() });
     await host.harness.behavior.emitThreadEvent("thread.idle", {
       thread: makeThreadResponse({ id: "th_a" }),
       lastAssistantText: null,
     });
     await settle();
     expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
+  });
 
-    // The run lands: the scheduler re-asks right after it ends, and the
-    // suppression window has not expired, so the nudge stays held.
-    host.setOutcomeGate(false);
-    await poll;
+  it("the start nudge recovers once the Outcome run is past the window", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    // Queued work counts as work: the park itself never sends a nudge, so
+    // the only gate input below is the run's recency.
+    host.queued.set("th_a", [makeQueueEntry({ threadId: "th_a" })] as never);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
     await settle();
-    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
-    host.setOutcomeGate(false);
+    host.sent.length = 0;
+    host.queued.set("th_a", [] as never);
+    // The only run against this thread is long past the suppression window.
+    host.outcomeRunsStore.set("run_1", {
+      threadId: "th_a",
+      startedAt: Date.now() - 10 * 60_000,
+    });
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
   });
 
   it("does not repeat the same start nudge twice", async () => {
@@ -589,102 +620,138 @@ describe("the LRQ server", () => {
     expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
   });
 
-  // — The per-thread Outcome override: a thread's own attached Outcomes
-  // (direct, or through the persona it runs as) disable the LRQ's assigned
-  // Outcome on that thread whenever they share a trigger rule with it —
-  // the thread's armed triggers judge it instead of the queue's poll. —
+  // — Blocked / inactive: a parked thread set aside pending user activity.
+  // It stays parked (it still counts for the bucket), the scheduler skips
+  // it, the dispatch hook holds its rows, and unblocking returns it to the
+  // BACK of the queue. —
 
-  it("the LRQ outcome yields at turn end when a directly attached outcome overlaps", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
-    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
-    host.attachments.set("th_a", ["oc_2"]);
+  it("the CLI blocks a parked thread and status reports it", async () => {
+    const lrq = await saveLrq(host);
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_a" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(host.outcomeRuns).toHaveLength(0);
+    await settle();
+    const blocked = await host.harness.behavior.runCli(["block", "th_a", "--reason", "needs a decision"]);
+    expect(blocked.exitCode).toBe(0);
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("blocked");
+    expect(status.blocked).toBe(true);
+    // The user's attention is raised: unread + the notice badge.
+    const row = host.store.get("th_a")?.metadata ?? {};
+    expect(row["notice"]).toMatchObject({ message: expect.stringContaining("needs a decision") });
   });
 
-  it("the LRQ outcome still runs when the attached outcome shares no trigger", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
-    host.outcomeTriggers.set("oc_2", [{ kind: "stringMatch", strings: ["ship it"] }]);
-    host.attachments.set("th_a", ["oc_2"]);
-    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_a" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(
-      host.outcomeRuns.some(
-        (run) => run.threadId === "th_a" && run.cause === "lrq turn-end" && run.id === "oc_1",
-      ),
-    ).toBe(true);
+  it("blocking a thread that is not parked fails legibly", async () => {
+    const result = await host.harness.behavior.runCli(["block", "th_a"]).catch((error: unknown) => error as { exitCode?: number });
+    expect((result as { exitCode?: number }).exitCode).not.toBe(0);
   });
 
-  it("a persona's attached outcomes also disable the LRQ outcome on overlap", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1", personaId: "per_1" });
-    host.outcomeTriggers.set("oc_2", [{ kind: "contextWindow", percent: 90 }]);
-    host.personaOutcomes.set("per_1", ["oc_2"]);
-    host.outcomeTriggers.set("oc_1", [{ kind: "contextWindow", percent: 80 }]);
-    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.emitThreadEvent("thread.idle", {
-      thread: makeThreadResponse({ id: "th_a" }),
-      lastAssistantText: null,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(host.outcomeRuns).toHaveLength(0);
-  });
-
-  it("the LRQ outcome yields in the interval poll for overridden threads only", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 2 }); // modelStopped
-    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
-    host.attachments.set("th_a", ["oc_2"]);
+  it("the dispatch hook holds a blocked thread's rows and the message unblocks it", async () => {
+    const lrq = await saveLrq(host);
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
-    // The interval poll is due one minute after the LRQ was saved (its
-    // run state starts with lastRunAt = 0 only after the first poll; a
-    // fresh LRQ's state is { lastRunAt: null, running: false }, and the
-    // due check reads lastRunAt ?? 0 — so the poll is due immediately).
-    host.outcomeRuns.length = 0;
-    await host.harness.behavior.runSchedule("lrq-sweep");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    // th_a is overridden (its attached outcome shares modelStopped): the
-    // poll skips it; th_b keeps the LRQ's outcome.
-    expect(host.outcomeRuns.every((run) => run.threadId !== "th_a")).toBe(true);
-    expect(host.outcomeRuns.some((run) => run.threadId === "th_b" && run.id === "oc_1")).toBe(true);
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    const hook = host.harness.inspection.registrations["hooks"]["message.dispatch"];
+    const held = hook?.(makeMessageDispatchHookContext({ thread: makeThreadResponse({ id: "th_a" }) }));
+    expect(held).toMatchObject({ action: "wait" });
+    expect((held as { reason?: string }).reason).toContain("Blocked");
+    // The unblock (the hook's own side path, or the CLI) re-queues at the back.
+    const unblocked = await rpc(host, "unblockThread", { threadId: "th_a" });
+    expect(unblocked.unblocked).toBe(true);
+    await settle();
+    const queue = (await rpc(host, "listLrqs", null)).lrqs[0]!.queued;
+    expect(queue.map((entry) => entry.threadId)).toEqual(["th_b", "th_a"]);
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("queued");
+    expect(status.blocked).toBe(false);
   });
 
-  it("the sweep records the override notes and the CLI reads them", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
-    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
-    host.attachments.set("th_a", ["oc_2"]);
+  it("a blocked thread holds no top-pool slot: the queue flows around it", async () => {
+    host.store.set("th_c", { id: "th_c", title: "Gamma", status: "idle", metadata: null });
+    const lrq = await saveLrq(host, { topPoolSize: 2 });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
-    await host.harness.behavior.runSchedule("lrq-sweep");
-    const list = await rpc(host, "listLrqs", null);
-    expect(list.lrqs[0]?.overrides).toEqual([
-      { threadId: "th_a", outcomeIds: ["oc_2"], sharedTriggerKinds: ["modelStopped"] },
-    ]);
-    const cli = await host.harness.behavior.runCli(["overrides", lrq.id]);
-    expect(cli.exitCode).toBe(0);
-    expect(cli.stdout).toContain("th_a");
-    expect(cli.stdout).toContain("modelStopped");
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_c" });
+    await settle(); // the park's start nudges land for a and b
+    host.sent.length = 0;
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    // th_a held a top-pool slot; blocked, it holds none — th_c is promoted.
+    const assignments = await rpc(host, "threadAssignments", { threadIds: ["th_a", "th_b", "th_c"] });
+    const byThread = new Map(assignments.assignments.map((row) => [row.threadId, row]));
+    expect(byThread.get("th_a")?.blocked).toBe(true);
+    expect(byThread.get("th_a")?.inTopPool).toBe(false);
+    expect(byThread.get("th_c")?.inTopPool).toBe(true);
+    // And the queue never nudges a blocked thread, even at the head.
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(0);
   });
 
-  it("the override notes clear when the attachment goes away", async () => {
-    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
-    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
-    host.attachments.set("th_a", ["oc_2"]);
+  it("a queue whose every thread is blocked idles until one is unblocked", async () => {
+    const lrq = await saveLrq(host, { topPoolSize: 1 });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    await rpc(host, "blockThread", { threadId: "th_b", reason: "stalled" });
+    host.sent.length = 0;
     await host.harness.behavior.runSchedule("lrq-sweep");
-    expect((await rpc(host, "listLrqs", null)).lrqs[0]?.overrides).toHaveLength(1);
-    host.attachments.delete("th_a");
-    await host.harness.behavior.runSchedule("lrq-sweep");
-    expect((await rpc(host, "listLrqs", null)).lrqs[0]?.overrides).toHaveLength(0);
+    await settle();
+    expect(host.sent).toHaveLength(0);
+    // Unblocking one re-queues it at the back, behind nothing — the queue
+    // starts it again.
+    await rpc(host, "unblockThread", { threadId: "th_a" });
+    await settle();
+    expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
+  });
+
+  it("marking a blocked thread done or failed clears the blocked state", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "stalled" });
+    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "done"]);
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("done");
+    expect(status.blocked).toBe(false);
+  });
+
+  it("a top-pool thread asking a question auto-blocks", async () => {
+    host.store.set("th_c", { id: "th_c", title: "Gamma", status: "idle", metadata: null });
+    const lrq = await saveLrq(host, { topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_c" });
+    await settle();
+    await host.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      interaction: { kind: "user_question", payload: { question: "Which database?" } } as never,
+    });
+    await settle();
+    const status = await rpc(host, "queueStatus", { threadId: "th_a" });
+    expect(status.position).toBe("blocked");
+    expect(status.blocked).toBe(true);
+    const row = host.store.get("th_a")?.metadata ?? {};
+    expect((row["notice"] as { message?: string } | undefined)?.message).toContain("question");
+    // A queued (non-top-pool) thread never runs, so it never auto-blocks.
+    // (th_b was PROMOTED when th_a blocked — the queue flows around the
+    // blocked head — so the still-queued th_c is the never-ran thread.)
+    await host.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: makeThreadResponse({ id: "th_c" }),
+      interaction: { kind: "user_question", payload: { question: "Which port?" } } as never,
+    });
+    await settle();
+    expect((await rpc(host, "queueStatus", { threadId: "th_c" })).blocked).toBe(false);
+  });
+
+  it("the CLI lists blocked threads with their reason", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    await rpc(host, "blockThread", { threadId: "th_a", reason: "waiting on specs" });
+    const listed = await host.harness.behavior.runCli(["list"]);
+    expect(listed.stdout).toContain("BLOCKED");
+    expect(listed.stdout).toContain("waiting on specs");
   });
 });

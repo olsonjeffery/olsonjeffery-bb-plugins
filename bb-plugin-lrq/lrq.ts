@@ -3,8 +3,8 @@
 // An LRQ ("Linear Resource Queue" — the doc calls it a bucket you pour work
 // items into) is ONE JSON blob in the plugin's storage: a name, a color, a
 // FIFO order, a top-pool size, a designated resource (provider + model), a
-// persona it may run as, and the Outcomes plugin Outcome it runs against
-// every top-pool thread on a poll.
+// persona it may run as, and the Outcomes plugin Outcome it attaches to
+// every thread it parks (the Outcome's own triggers judge the thread).
 //
 // The queue itself lives as thread plugin metadata (the `lrq` key under this
 // plugin's namespace), so the assignment travels with the thread and the
@@ -60,10 +60,8 @@ export interface Lrq {
   resource: LrqResource;
   /** Optional persona id: parked turns steer in as this persona. */
   personaId: string | null;
-  /** The Outcomes plugin Outcome run against each top-pool thread. */
+  /** The Outcomes plugin Outcome attached to every parked thread. */
   outcomeId: string | null;
-  /** How often the Outcome runs against the top pool, in minutes. */
-  outcomeIntervalMinutes: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -76,7 +74,6 @@ export interface LrqInput {
   resource: LrqResource;
   personaId?: string | null;
   outcomeId?: string | null;
-  outcomeIntervalMinutes?: number;
 }
 
 /**
@@ -97,10 +94,6 @@ export function normalizeLrq(input: LrqInput, now: number, existing?: Lrq): Lrq 
   }
   const color = input.color ?? existing?.color ?? randomColor();
   if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new LrqError("The LRQ color must be a #rrggbb hex value.");
-  const interval = input.outcomeIntervalMinutes ?? existing?.outcomeIntervalMinutes ?? 15;
-  if (!Number.isInteger(interval) || interval < 1 || interval > 24 * 60) {
-    throw new LrqError("The Outcome interval must be a whole number of minutes from 1 to 1440.");
-  }
   return {
     id: input.id ?? existing?.id ?? newId("lrq"),
     name,
@@ -109,7 +102,6 @@ export function normalizeLrq(input: LrqInput, now: number, existing?: Lrq): Lrq 
     resource: { providerId, model },
     personaId: input.personaId === undefined ? (existing?.personaId ?? null) : input.personaId,
     outcomeId: input.outcomeId === undefined ? (existing?.outcomeId ?? null) : input.outcomeId,
-    outcomeIntervalMinutes: interval,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -150,6 +142,17 @@ export interface LrqEntry {
    * old one — so the nudge must carry the LRQ's resource, read from here.
    */
   resource?: { providerId: string; model: string } | null;
+  /**
+   * Blocked / inactive: the thread is set aside pending user activity. It
+   * stays parked in its LRQ, but the scheduler skips it (it holds no top-pool
+   * slot), the dispatch hook holds its rows, and the user's next message
+   * (or `bb lrq unblock`) returns it to the BACK of the queue.
+   */
+  blocked?: boolean;
+  /** When the thread was blocked (epoch ms). */
+  blockedAt?: number;
+  /** Why the thread was blocked (the CLI's reason, or the auto-block path). */
+  blockedReason?: string;
 }
 
 export const LRQ_METADATA_KEY = "lrq";
@@ -165,13 +168,25 @@ export function entryFromMetadata(metadata: Record<string, unknown> | null | und
     lrqId: row["lrqId"],
     position: typeof row["position"] === "number" ? row["position"] : Number.MAX_SAFE_INTEGER,
     queuedAt: typeof row["queuedAt"] === "number" ? row["queuedAt"] : 0,
+    blocked: row["blocked"] === true,
+    blockedAt: typeof row["blockedAt"] === "number" ? row["blockedAt"] : undefined,
+    blockedReason: typeof row["blockedReason"] === "string" ? row["blockedReason"] : undefined,
   };
+}
+
+/** Clear the blocked fields off one metadata row (mutates the row). */
+export function clearBlockedFields(row: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...row };
+  delete next["blocked"];
+  delete next["blockedAt"];
+  delete next["blockedReason"];
+  return next;
 }
 
 // ---- The pure policy -------------------------------------------------------
 
 /** Where a parked thread sits relative to this LRQ's top pool. */
-export type QueuePosition = "top-pool" | "queued" | "done" | "failed" | "none";
+export type QueuePosition = "top-pool" | "queued" | "blocked" | "done" | "failed" | "none";
 
 export interface QueueStatusInput {
   threadId: string;
@@ -192,6 +207,7 @@ export function queuePositionOf(input: QueueStatusInput): QueuePosition {
   if (entry === null || input.lrq === null) return "none";
   const raw = (input.metadata as Record<string, unknown>)[LRQ_METADATA_KEY] as Record<string, unknown>;
   if (raw["resolution"] === "done" || raw["resolution"] === "failed") return raw["resolution"];
+  if (raw["blocked"] === true) return "blocked";
   // The index is the thread's position among its LRQ's parked threads; the
   // stored position is a convenience, the index is authoritative.
   if (input.index < input.lrq.topPoolSize) return "top-pool";
@@ -216,15 +232,43 @@ export function nextToStart(
   ordered: readonly (
     | { threadId: string; running: boolean; queued: number }
     | { threadId: string; running: boolean; queued: number; resolved: boolean }
+    | { threadId: string; running: boolean; queued: number; blocked: boolean }
   )[],
 ): { threadId: string | null; reason: string } {
-  const top = ordered.slice(0, lrq.topPoolSize);
-  if (top.length === 0) return { threadId: null, reason: "the queue is empty" };
-  for (const entry of top) {
+  if (ordered.length === 0) return { threadId: null, reason: "the queue is empty" };
+  const pool = effectiveTopPool(ordered, lrq.topPoolSize);
+  for (const entry of ordered) {
+    if (!pool.has(entry.threadId)) continue; // blocked or beyond the pool
     if ("resolved" in entry && entry.resolved) continue;
     if (!entry.running && entry.queued === 0) return { threadId: entry.threadId, reason: "ready to start" };
   }
-  return { threadId: null, reason: "every top-pool thread is already working or queued" };
+  const blocked = ordered.filter((entry) => "blocked" in entry && entry.blocked).length;
+  if (blocked === ordered.length) {
+    return {
+      threadId: null,
+      reason: "every thread is blocked — the queue idles until one is unblocked",
+    };
+  }
+  return { threadId: null, reason: "every top-pool thread is already working, queued, or resolved" };
+}
+
+/**
+ * The threads entitled to run: the first `topPoolSize` NON-blocked entries in
+ * FIFO order. A blocked (inactive) thread is set aside pending user activity:
+ * it holds no top-pool slot, and the queue flows around it. An LRQ whose
+ * every thread is blocked therefore idles until one is unblocked.
+ */
+export function effectiveTopPool(
+  ordered: ReadonlyArray<{ threadId: string; blocked?: boolean }>,
+  topPoolSize: number,
+): Set<string> {
+  const pool = new Set<string>();
+  for (const entry of ordered) {
+    if (entry.blocked === true) continue;
+    pool.add(entry.threadId);
+    if (pool.size >= topPoolSize) break;
+  }
+  return pool;
 }
 
 /**
@@ -246,20 +290,29 @@ export const NUDGE_SUPPRESS_MS = 3 * 60_000;
  * a run the LRQ itself started is the churn that restarts threads the
  * queue's own Outcome is trying to stop, shift, or resolve.
  */
+/** How long a start nudge holds off after the thread's Outcome last ran against it.
+ *  The Outcomes plugin persists a run record only when the run COMPLETES, so an
+ *  in-flight run is invisible; this window covers the common run length, and a
+ *  longer run may see one extra nudge (the dispatch hook still holds its rows). */
+export const OUTCOME_RUN_SUPPRESS_MS = 2 * 60_000;
+
+/** How many start nudges within one minute count as thrashing (auto-block). */
+export const THRASH_MAX_STARTS = 5;
+/** The rolling window the thrash counter counts nudges over. */
+export const THRASH_WINDOW_MS = 60_000;
+
 export function shouldSuppressStart(
   input: {
-    /** The LRQ has an Outcome attached whose runs resolve/steer threads. */
-    hasOutcome: boolean;
-    /** An Outcome run for this LRQ is in flight (interval poll or turn end). */
-    outcomeRunInFlight: boolean;
+    /** When the thread's Outcome last ran against it (epoch ms), if ever. */
+    lastOutcomeRunAt: number | null;
     /** When the LRQ last sent a start nudge to this thread, if ever. */
     lastNudgedAt: number | null;
     /** Now, epoch ms. */
     now: number;
   },
 ): { suppress: boolean; reason: string } {
-  if (input.hasOutcome && input.outcomeRunInFlight) {
-    return { suppress: true, reason: "the LRQ's Outcome is running against this queue" };
+  if (input.lastOutcomeRunAt !== null && input.now - input.lastOutcomeRunAt < OUTCOME_RUN_SUPPRESS_MS) {
+    return { suppress: true, reason: "the thread's Outcome just judged it" };
   }
   const nudgedAt = input.lastNudgedAt;
   if (nudgedAt !== null && input.now - nudgedAt < NUDGE_SUPPRESS_MS) {
@@ -276,55 +329,4 @@ export function readableTextOn(hex: string): string {
   const b = parseInt(value.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.55 ? "#111827" : "#f9fafb";
-}
-
-// ---- The per-thread Outcome override ---------------------------------------
-//
-// A thread may carry its own Outcomes — attached directly, or through the
-// persona it runs as — and those attachments are the thread-specific judgment
-// the user armed. When an LRQ's assigned Outcome overlaps with any of them
-// (a trigger rule shared with one of the thread's Outcomes), the LRQ's Outcome
-// yields on that thread: the queue stops polling it there, and the thread's
-// own Outcomes (already armed through the Outcomes plugin's trigger system)
-// judge it instead.
-
-/** One trigger rule as carried across plugins (kind plus loose extras). */
-export interface TriggerRuleLike {
-  kind?: unknown;
-  [key: string]: unknown;
-}
-
-/** A rule-identity signature: every field but the trigger kind, sorted. */
-export function triggerRuleSignature(rule: TriggerRuleLike): string | null {
-  if (typeof rule.kind !== "string" || rule.kind === "") return null;
-  const fields = Object.keys(rule)
-    .filter((key) => key !== "kind")
-    .sort()
-    .map((key) => `${key}=${JSON.stringify(rule[key]) ?? "null"}`);
-  return `${rule.kind}(${fields.join(",")})`;
-}
-
-/**
- * Whether the LRQ's assigned Outcome must yield on a thread whose attached
- * Outcomes (direct or persona-carried) are given: when ANY of the LRQ
- * Outcome's trigger rules matches — by rule kind — ANY trigger rule of any of
- * the thread's Outcomes, the LRQ Outcome is disabled for that thread in favor
- * of the thread's own Outcomes.
- */
-export function lrqOutcomeYieldsToThreadOutcomes(input: {
-  /** The LRQ's assigned Outcome's trigger rules, or null when it has none. */
-  lrqOutcomeTriggers: readonly TriggerRuleLike[] | null;
-  /** The trigger rules of every Outcome attached to the thread (deduped). */
-  threadOutcomeTriggers: readonly TriggerRuleLike[];
-}): boolean {
-  if (input.lrqOutcomeTriggers === null || input.lrqOutcomeTriggers.length === 0) return false;
-  if (input.threadOutcomeTriggers.length === 0) return false;
-  const threadKinds = new Set(
-    input.threadOutcomeTriggers
-      .map((rule) => (typeof rule.kind === "string" ? rule.kind : null))
-      .filter((kind): kind is string => kind !== null),
-  );
-  return input.lrqOutcomeTriggers.some(
-    (rule) => typeof rule.kind === "string" && threadKinds.has(rule.kind),
-  );
 }

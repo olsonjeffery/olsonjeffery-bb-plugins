@@ -1479,6 +1479,25 @@ a.spooler-row-main:hover {
   box-shadow: inset 2px 0 0 var(--success);
 }
 
+/* Group By LRQ: a BLOCKED (inactive) row is set aside pending user activity.
+   It renders read-only and coded: the title goes italic and the whole row
+   dims, and the sub-head's metadata is replaced by the static
+   "Blocked/Inactive" text — no status glyph, provider, model, or time. */
+.spooler-row-lrq-blocked > .spooler-row-main {
+  opacity: 0.72;
+}
+
+.spooler-row-lrq-blocked .spooler-row-title-text {
+  font-style: italic;
+}
+
+.spooler-row-sub-blocked {
+  font-style: italic;
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+}
+
 .spooler-lrq-rail {
   display: inline-flex;
   flex-direction: column;

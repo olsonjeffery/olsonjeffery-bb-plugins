@@ -87,6 +87,11 @@ export interface LrqParkedEntry {
   position: number;
   /** When the thread was placed into the queue (the FIFO tie-break). */
   queuedAt: number;
+  /** Blocked / inactive: set aside pending user activity. The row renders
+   *  read-only (italic, "Blocked/Inactive" sub-head) until the user acts. */
+  blocked: boolean;
+  blockedAt: number | null;
+  blockedReason: string | null;
 }
 
 /** Read the thread's parked assignment out of its `lrq` plugin metadata.
@@ -105,6 +110,9 @@ export function entryFromMetadata(
     position:
       typeof row["position"] === "number" ? row["position"] : Number.MAX_SAFE_INTEGER,
     queuedAt: typeof row["queuedAt"] === "number" ? row["queuedAt"] : 0,
+    blocked: row["blocked"] === true,
+    blockedAt: typeof row["blockedAt"] === "number" ? row["blockedAt"] : null,
+    blockedReason: typeof row["blockedReason"] === "string" ? row["blockedReason"] : null,
   };
 }
 
@@ -151,6 +159,8 @@ export interface LrqRowInfo {
   lrqId: string;
   index: number;
   topPool: boolean;
+  /** Blocked / inactive: the row renders read-only until the user acts. */
+  blocked: boolean;
 }
 
 export interface UseLrqQueueStateResult {
@@ -499,11 +509,12 @@ export function useLrqQueueState(
       const definition = roster.get(lrqId);
       const bucket = definition ?? fallbackBucket(lrqId);
       const topPoolSize = Math.max(0, Math.floor(bucket.topPoolSize));
-      list.forEach(({ threadId }, index) => {
+      list.forEach(({ threadId, entry }, index) => {
         positionsByThread.set(threadId, {
           lrqId,
           index,
-          topPool: index < topPoolSize,
+          topPool: index < topPoolSize && !entry.blocked,
+          blocked: entry.blocked,
         });
       });
       buckets.push(bucket);

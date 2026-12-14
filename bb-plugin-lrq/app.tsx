@@ -195,6 +195,7 @@ function lrqBadgeStatus(assignment: LrqAssignment): string | null {
   if (assignment.resolution === "done" || assignment.resolution === "failed") {
     return `marked ${assignment.resolution}`;
   }
+  if (assignment.blocked) return "blocked/inactive";
   if (assignment.inTopPool) return "top pool — running";
   if (
     assignment.position !== null &&
@@ -209,6 +210,9 @@ function lrqBadgeStatus(assignment: LrqAssignment): string | null {
 function lrqBadgeTooltip(assignment: LrqAssignment): string {
   const name = assignment.lrqName ?? assignment.lrqId;
   const status = lrqBadgeStatus(assignment);
+  if (assignment.blocked && status !== null && status.startsWith("blocked")) {
+    return `In LRQ: ${name} — blocked/inactive (your next message returns it to the back of the queue)`;
+  }
   if (status === null) return `Parked in LRQ: "${name}"`;
   if (assignment.inTopPool) return `In LRQ: ${name} — top pool, running`;
   if (assignment.position !== null && assignment.topPoolSize !== null) {

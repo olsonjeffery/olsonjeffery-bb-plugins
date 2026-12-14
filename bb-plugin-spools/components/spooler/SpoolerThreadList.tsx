@@ -118,6 +118,8 @@ export interface LrqRowInfo {
   lrqId: string;
   index: number;
   topPool: boolean;
+  /** Blocked / inactive: the row renders read-only until the user acts. */
+  blocked: boolean;
 }
 /** Stored ids keep `live`/`waiting`; only the labels changed (Working/Needs
  *  you). `failed` is new. `pinned` exists only as a smart view. */

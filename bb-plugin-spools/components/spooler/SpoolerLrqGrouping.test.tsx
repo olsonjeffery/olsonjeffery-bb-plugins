@@ -13,7 +13,7 @@ import {
 } from "@get-bb/plugin-sdk/testing/app";
 import * as pluginSdk from "@get-bb/plugin-sdk/app";
 import { makeProject, makeSection, makeThread } from "./fixtures";
-import { LRQ_NON_GROUP_ID, type LrqBucket, type LrqRowInfo } from "./useLrq";
+import { entryFromMetadata, LRQ_NON_GROUP_ID, type LrqBucket, type LrqRowInfo } from "./useLrq";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...await importOriginal<typeof pluginSdk>(),
@@ -41,8 +41,8 @@ const lrq: LrqBucket = {
   topPoolSize: 1,
 };
 const positions = new Map<string, LrqRowInfo>([
-  ["thr_top", { lrqId: LRQ_ID, index: 0, topPool: true }],
-  ["thr_queued", { lrqId: LRQ_ID, index: 1, topPool: false }],
+  ["thr_top", { lrqId: LRQ_ID, index: 0, topPool: true, blocked: false }],
+  ["thr_queued", { lrqId: LRQ_ID, index: 1, topPool: false, blocked: false }],
 ]);
 
 const buckets = [lrq];
@@ -51,7 +51,10 @@ let listPluginsCalls = 0;
 
 // The parked positions read through the CORE bulk thread-metadata route (the
 // same read the spool membership uses): the lrq plugin's `lrq` key per thread.
-const lrqMetadataThreads = [
+const lrqMetadataThreads: Array<{
+  threadId: string;
+  metadata: { lrq: Record<string, unknown> };
+}> = [
   {
     threadId: "thr_top",
     metadata: { lrq: { lrqId: LRQ_ID, position: 0, queuedAt: 0 } },
@@ -341,6 +344,56 @@ describe("Group By LRQ", () => {
     );
   });
 
+
+  it("renders a blocked parked thread as a read-only 'Blocked/Inactive' row", async () => {
+    pinSdk(true);
+    lrqMetadataThreads.push({
+      threadId: "thr_blocked",
+      metadata: {
+        lrq: {
+          lrqId: LRQ_ID,
+          position: 2,
+          queuedAt: 2,
+          blocked: true,
+          blockedAt: 99,
+          blockedReason: "waiting for your input",
+        },
+      },
+    });
+    const slot = render(true, {
+      threads: [
+        { id: "thr_top", title: "Top of queue" },
+        { id: "thr_queued", title: "Next in queue" },
+        { id: "thr_blocked", title: "Stalled thread" },
+        { id: "thr_free", title: "Free runner" },
+      ],
+    });
+    const button = await screen.findByRole("button", { name: "Group by LRQ" });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(slot.container.querySelector(".spooler-row-lrq-blocked")).not.toBeNull(),
+    );
+    const row = slot.container
+      .querySelector('[data-sidebar-thread-id="thr_blocked"]')!
+      .closest(".spooler-row") as HTMLElement;
+    // Read-only coded row: the blocked class, and the sub-head is the static
+    // text — no status glyph, provider, model, or activity time.
+    expect(row.className).toContain("spooler-row-lrq-blocked");
+    expect(row.className).not.toContain("spooler-row-lrq-top");
+    const sub = row.querySelector(".spooler-row-sub");
+    expect(sub?.textContent).toContain("Blocked/Inactive");
+    expect(sub?.querySelector(".spooler-status-glyph")).toBeNull();
+    expect(sub?.querySelector(".spooler-row-sub-prov")).toBeNull();
+    expect(sub?.querySelector(".spooler-row-sub-model")).toBeNull();
+    expect(sub?.querySelector(".spooler-row-time")).toBeNull();
+    // The unblocked parked rows keep their normal sub-heads.
+    const topRow = slot.container
+      .querySelector('[data-sidebar-thread-id="thr_top"]')!
+      .closest(".spooler-row") as HTMLElement;
+    expect(topRow.className).not.toContain("spooler-row-lrq-blocked");
+    expect(topRow.querySelector(".spooler-row-time")).not.toBeNull();
+  });
+
   it("folds like a section: the caption collapses and expands the bucket", async () => {
     pinSdk(true);
     const slot = render(true);
@@ -505,5 +558,37 @@ describe("Group By LRQ", () => {
 describe("useLrq pure helpers", () => {
   it("exports the Non-LRQ bucket id", () => {
     expect(LRQ_NON_GROUP_ID).toBe("lrq:__non__");
+  });
+
+  it("entryFromMetadata reads the blocked fields", () => {
+    const plain = entryFromMetadata({
+      lrq: { lrqId: LRQ_ID, position: 0, queuedAt: 0 },
+    });
+    expect(plain).toEqual({
+      lrqId: LRQ_ID,
+      position: 0,
+      queuedAt: 0,
+      blocked: false,
+      blockedAt: null,
+      blockedReason: null,
+    });
+    const blocked = entryFromMetadata({
+      lrq: {
+        lrqId: LRQ_ID,
+        position: 2,
+        queuedAt: 5,
+        blocked: true,
+        blockedAt: 42,
+        blockedReason: "waiting for your input",
+      },
+    });
+    expect(blocked).toEqual({
+      lrqId: LRQ_ID,
+      position: 2,
+      queuedAt: 5,
+      blocked: true,
+      blockedAt: 42,
+      blockedReason: "waiting for your input",
+    });
   });
 });

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0 — 2026-12-13
+
+- **Blocked / inactive threads.** A parked thread can now be blocked: it
+  stays parked in its LRQ but holds **no top-pool slot** (the queue flows
+  around it; a queue whose every thread is blocked idles), the admission
+  hook holds its rows, and its sub-head reads as inactive. Unblocking — the
+  user's next message to the thread, `bb lrq unblock`, or the `unblockThread`
+  RPC — returns it to the **back** of the queue, from where it re-earns a
+  top-pool slot and continues. Auto-block paths: a parked top-pool thread
+  asking the user a question (`interaction.pending`), and a thread the queue
+  tried to start more than 5 times within one minute (thrashing). Blocked
+  threads raise the needs-attention notice so users investigate them.
+  New `bb lrq block <threadId> [--reason …]` and `bb lrq unblock
+  <threadId>` commands.
+- **The LRQ no longer runs its Outcome on a schedule of its own.** Parking a
+  thread now ATTACHES the LRQ's assigned Outcome to it (the Outcomes plugin's
+  attachment store), so the Outcome's own trigger rules — turn end, agent
+  questions, hangs, string matches — judge the thread exactly as they do for
+  every other use of Outcomes. The interval poll, the turn-end run, the run
+  state, the per-thread override system (and `bb lrq overrides`, the poll
+  interval setting, and their settings-card sections) are all gone: the
+  triggers on the Outcomes themselves are the only condition. Saving an LRQ
+  with a different Outcome re-attaches it on every parked thread; shift-out
+  and LRQ deletion detach it. The start-nudge churn guard now reads the
+  Outcomes library's recent runs: a nudge never fires within two minutes of
+  the thread's Outcome run against it.
+- 24 new tests (attachment reconcile, blocked scheduling, auto-block paths,
+  the recent-run gate); typecheck + build green.
+
 ## 0.4.0 — 2026-12-13
 
 - **Thread Outcomes take precedence over the LRQ's Outcome.** A parked thread

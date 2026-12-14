@@ -3,18 +3,20 @@
 // An LRQ throttles a stack of threads: the user parks threads FIFO into a
 // queue; only the top-pool (its size = the LRQ's topPoolSize) may run,
 // narrowed to the LRQ's designated provider+model (and optionally a persona);
-// parked threads' new messages wait in their dispatch queue; and the LRQ's
-// attached Outcomes-plugin Outcome polls the top pool on its configured
-// interval and again whenever a parked thread's turn ends (turn-end), so a
-// thread with no work left gets judged promptly instead of the queue looping
-// start nudges against it, resolving each thread keep / done / failed
-// through the `bb lrq` CLI the Outcomes plugin calls as a side effect.
+// parked threads' new messages wait in their dispatch queue. The LRQ does
+// NOT run its assigned Outcome itself: parking a thread ATTACHES the LRQ's
+// Outcome to it (the Outcomes plugin's attachment store), so the Outcome's
+// own triggers — turn-end, agent questions, hangs, string matches — judge
+// the thread exactly as they do everywhere else Outcomes are used, and its
+// side effects resolve keep / done / failed through the `bb lrq` CLI.
 //
-// A thread's OWN Outcomes take precedence: when a parked thread carries
-// attached Outcomes — attached directly, or through the persona it runs as —
-// and the LRQ's assigned Outcome shares a trigger kind with any of them, the
-// LRQ's Outcome yields on that thread (the thread's own armed triggers judge
-// it instead). See `lrqOutcomeYieldsToThreadOutcomes`.
+// A parked thread can be BLOCKED (inactive): set aside pending user
+// activity. It stays parked in its LRQ but the scheduler skips it (it holds
+// no top-pool slot; a queue whose every thread is blocked idles), the
+// dispatch hook holds its rows, and the user's next message — or `bb lrq
+// unblock` — returns it to the BACK of the queue. Auto-block paths: a
+// parked top-pool thread asking the user a question, and a thread the queue
+// tried to start more than THRASH_MAX_STARTS times within one minute.
 //
 // The queue order lives as thread plugin metadata (`lrq` under this plugin's
 // namespace) so the assignment travels with the thread; the scheduler is a
@@ -30,21 +32,22 @@ import { rpcContract } from "./contract.js";
 import type { JsonValue } from "./lrq.js";
 import {
   LrqError,
+  clearBlockedFields,
+  effectiveTopPool,
   entryFromMetadata,
   LRQ_METADATA_KEY,
-  lrqOutcomeYieldsToThreadOutcomes,
   nextToStart,
   normalizeLrq,
   shouldSuppressStart,
+  THRASH_MAX_STARTS,
+  THRASH_WINDOW_MS,
   type Lrq,
   type LrqEntry,
   type LrqInput,
-  type TriggerRuleLike,
 } from "./lrq.js";
 import { buildLrqCli } from "./cli.js";
 
 const LRQ_KEY = "lrq:";
-const OUTCOME_RUN_KEY = "run:";
 /** RPC error codes meaning "that plugin is not installed/running". */
 const PLUGIN_ABSENT = /plugin_not_(found|running)/;
 
@@ -55,9 +58,15 @@ const outcomesRunnableOutput = z.object({
     .default([]),
 }).passthrough();
 
-const outcomesExecuteOutput = z
+/** The attach/detach and recent-runs reads the Outcome attachment needs. */
+const outcomesAttachOutput = z.object({ attached: z.boolean() }).passthrough();
+const outcomesListRunsOutput = z
   .object({
-    run: z.object({ status: z.string().optional() }).passthrough().optional(),
+    runs: z
+      .array(
+        z.object({ threadId: z.string().nullable(), startedAt: z.number() }).passthrough(),
+      )
+      .default([]),
   })
   .passthrough();
 
@@ -143,9 +152,20 @@ export default async function plugin(bb: BbPluginApi) {
   const saveLrq = async (input: LrqInput): Promise<Lrq> => {
     const now = Date.now();
     const existing = input.id !== undefined ? ((await readLrq(input.id)) ?? undefined) : undefined;
+    const previousOutcomeId = existing?.outcomeId ?? null;
     const lrq = normalizeLrq(input, now, existing);
     await jsonKv.set(`${LRQ_KEY}${lrq.id}`, lrq);
     bb.log.info(`saved lrq ${lrq.id} ("${lrq.name}")`);
+    // The Outcome changed: reconcile every parked thread's attachment so the
+    // threads always carry exactly the LRQ's assigned Outcome (the triggers
+    // on the Outcomes themselves do the judging — the LRQ never runs them).
+    if (previousOutcomeId !== lrq.outcomeId) {
+      for (const entry of await listEntries()) {
+        if (entry.lrqId !== lrq.id) continue;
+        if (previousOutcomeId !== null) await detachOutcomeFrom(entry.threadId, previousOutcomeId);
+        if (lrq.outcomeId !== null) await attachOutcomeTo(entry.threadId, lrq.outcomeId);
+      }
+    }
     return lrq;
   };
   const deleteLrq = async (id: string): Promise<boolean> => {
@@ -153,12 +173,187 @@ export default async function plugin(bb: BbPluginApi) {
     if (existing === null) return false;
     await jsonKv.delete(`${LRQ_KEY}${id}`);
     for (const entry of await listEntries()) {
-      if (entry.lrqId === id) await writeEntry(entry.threadId, null);
+      if (entry.lrqId !== id) continue;
+      if (existing.outcomeId !== null) await detachOutcomeFrom(entry.threadId, existing.outcomeId);
+      await writeEntry(entry.threadId, null);
     }
     bb.log.info(`deleted lrq ${id}; its threads were unparked`);
     announce();
     return true;
   };
+
+  // ---- The Outcome attachment: the LRQ's Outcome rides the parked threads --
+  //
+  // The LRQ never creates its own triggers or run conditions: parking a
+  // thread ATTACHES the LRQ's assigned Outcome to it, so the Outcome's own
+  // trigger rules (turn-end, agent questions, hangs, string matches — the
+  // Outcomes plugin's trigger system) judge it, exactly as they do for every
+  // other use of Outcomes. Its side effects call `bb lrq mark` to resolve.
+
+  async function attachOutcomeTo(threadId: string, outcomeId: string): Promise<void> {
+    try {
+      await callOutcomes("attachOutcome", { threadId, outcomeId }, outcomesAttachOutput);
+      bb.log.debug(`attached lrq outcome ${outcomeId} to ${threadId}`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (PLUGIN_ABSENT.test(message)) {
+        bb.log.debug(`outcome attachment skipped for ${threadId}: ${message}`);
+        return;
+      }
+      bb.log.warn(`outcome attachment failed for ${threadId}: ${message}`);
+    }
+  }
+
+  async function detachOutcomeFrom(threadId: string, outcomeId: string): Promise<void> {
+    try {
+      await callOutcomes("detachOutcome", { threadId, outcomeId }, outcomesAttachOutput);
+      bb.log.debug(`detached lrq outcome ${outcomeId} from ${threadId}`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (PLUGIN_ABSENT.test(message)) {
+        bb.log.debug(`outcome detachment skipped for ${threadId}: ${message}`);
+        return;
+      }
+      bb.log.warn(`outcome detachment failed for ${threadId}: ${message}`);
+    }
+  }
+
+  /**
+   * When the thread's Outcome last ran against it (epoch ms), for the start
+   * gate: a run that just finished judged the thread — its verdict may still
+   * be landing. The Outcomes plugin persists the record only at completion,
+   * so an in-flight run is invisible; the window covers the common length.
+   * Short-TTL memo: scheduleStart runs on many hot events.
+   */
+  const runAtMemo = new Map<string, { at: number | null; read: number }>();
+  const RUN_AT_MEMO_MS = 5_000;
+  async function lastOutcomeRunAt(lrq: Lrq, threadId: string): Promise<number | null> {
+    if (lrq.outcomeId === null) return null;
+    const key = `${lrq.outcomeId}:${threadId}`;
+    const memo = runAtMemo.get(key);
+    if (memo !== undefined && Date.now() - memo.read < RUN_AT_MEMO_MS) return memo.at;
+    let at: number | null = null;
+    try {
+      const read = await callOutcomes("listRuns", { outcomeId: lrq.outcomeId }, outcomesListRunsOutput);
+      const run = read.runs.find((candidate) => candidate.threadId === threadId);
+      at = run?.startedAt ?? null;
+    } catch (cause) {
+      bb.log.debug(
+        `recent outcome runs unreadable for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+    runAtMemo.set(key, { at, read: Date.now() });
+    return at;
+  }
+
+  // ---- Block / unblock: the parked thread set aside for user activity ------
+
+  /** Raise the user's attention: unread + the notice badge, like `failed`. */
+  async function raiseAttention(threadId: string, message: string): Promise<void> {
+    try {
+      await bb.sdk.threads.markUnread({ threadId });
+      await bb.sdk.threads.updatePluginMetadata({
+        threadId,
+        set: { notice: { message, at: Date.now() } },
+      });
+    } catch (cause) {
+      bb.log.debug(
+        `attention raise skipped for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+  }
+
+  /**
+   * Block a parked thread: it stays parked in its LRQ, but the scheduler
+   * skips it (it holds no top-pool slot), the dispatch hook holds its rows,
+   * and any in-flight turn halts — inactive until the user acts.
+   */
+  async function blockThread(threadId: string, reason: string): Promise<LrqEntry> {
+    const row = await parkedRow(threadId);
+    const lrqId = typeof row?.["lrqId"] === "string" ? (row["lrqId"] as string) : null;
+    if (row === null || lrqId === null) {
+      throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
+    }
+    const entry = entryFromMetadata({ [LRQ_METADATA_KEY]: row });
+    if (entry === null) {
+      throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
+    }
+    if (entry.blocked !== true) await haltThread(threadId);
+    const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
+      [key: string]: JsonValue;
+    };
+    const nextRow: Record<string, unknown> = {
+      ...(row as Record<string, unknown>),
+      blocked: true,
+      blockedAt: Date.now(),
+      blockedReason: reason,
+    };
+    await writeEntry(threadId, {
+      ...metadata,
+      [LRQ_METADATA_KEY]: nextRow as { [key: string]: JsonValue },
+    });
+    nudgedAt.delete(nudgeKey(lrqId, threadId));
+    nudgeTimes.delete(threadId);
+    bb.log.info(`blocked ${threadId} in lrq ${lrqId}${reason !== "" ? `: ${reason}` : ""}`);
+    await raiseAttention(
+      threadId,
+      reason === ""
+        ? "Blocked in its Linear Resource Queue — it stays parked until you act on it."
+        : `Blocked in its Linear Resource Queue: ${reason}`,
+    );
+    await refreshParkedCache(threadId).catch(() => undefined);
+    announce();
+    return { ...entry, blocked: true, blockedAt: nextRow["blockedAt"] as number, blockedReason: reason };
+  }
+
+  /**
+   * Unblock a parked thread: the blocked fields clear and the thread returns
+   * to the BACK of its LRQ's queue (its queuedAt restamps), so it re-earns a
+   * top-pool slot through the ordinary FIFO. Returns the unblocked entry, or
+   * null when the thread was not parked or not blocked.
+   */
+  async function unblockThread(threadId: string): Promise<LrqEntry | null> {
+    const row = await parkedRow(threadId);
+    const lrqId = typeof row?.["lrqId"] === "string" ? (row["lrqId"] as string) : null;
+    if (row === null || lrqId === null) return null;
+    const entry = entryFromMetadata({ [LRQ_METADATA_KEY]: row });
+    if (entry === null || entry.blocked !== true) return null;
+    const lrq = await readLrq(lrqId);
+    const queue = lrq === null ? [] : await lrqQueue(lrq.id);
+    const positions = queue.map((candidate) => candidate.position);
+    const position = positions.length === 0 ? 0 : Math.max(...positions) + 1;
+    const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
+      [key: string]: JsonValue;
+    };
+    await writeEntry(threadId, {
+      ...metadata,
+      [LRQ_METADATA_KEY]: {
+        ...clearBlockedFields(row as Record<string, unknown>),
+        position,
+        queuedAt: Date.now(),
+      } as { [key: string]: JsonValue },
+    });
+    nudgedAt.delete(nudgeKey(lrqId, threadId));
+    nudgeTimes.delete(threadId);
+    bb.log.info(`unblocked ${threadId}: re-queued at the back of lrq ${lrqId} (position ${position})`);
+    await refreshParkedCache(threadId).catch(() => undefined);
+    await refreshQueuedCounts(threadId).catch(() => undefined);
+    announce();
+    if (lrq !== null) {
+      void scheduleStart(lrq).catch((cause) =>
+        bb.log.debug(`start after unblock failed: ${String(cause)}`),
+      );
+    }
+    return { ...entry, blocked: false, position };
+  }
+
+  /** The dispatch hook's quiet path: unblock on user activity, never throw. */
+  async function unblockOnActivity(threadId: string): Promise<void> {
+    await unblockThread(threadId).catch((cause) =>
+      bb.log.debug(`unblock on activity failed for ${threadId}: ${String(cause)}`),
+    );
+    await bb.experimental_hooks.recheck("message.dispatch").catch(() => undefined);
+  }
 
   // ---- The queue: parked threads and their FIFO order ----------------------
 
@@ -233,6 +428,7 @@ export default async function plugin(bb: BbPluginApi) {
     lrqName: string;
     inTopPool: boolean;
     resolution: string | null;
+    blocked: boolean;
   }
   const parkedCache = new Map<string, ParkedCacheRow>();
 
@@ -276,12 +472,16 @@ export default async function plugin(bb: BbPluginApi) {
       return;
     }
     const queue = await lrqQueue(lrq.id);
-    const index = queue.findIndex((candidate) => candidate.threadId === threadId);
+    // The effective top pool: blocked threads hold no slot, so the pool is
+    // computed over the queue's NON-blocked threads (the head order skips
+    // them). A blocked thread is never "in the pool" for the hook.
+    const pool = effectiveTopPool(queue, lrq.topPoolSize);
     parkedCache.set(threadId, {
       lrqId: lrq.id,
       lrqName: lrq.name,
-      inTopPool: index !== -1 && index < lrq.topPoolSize,
+      inTopPool: pool.has(threadId),
       resolution: typeof row["resolution"] === "string" ? row["resolution"] : null,
+      blocked: row["blocked"] === true,
     });
   }
 
@@ -355,6 +555,9 @@ export default async function plugin(bb: BbPluginApi) {
       },
     });
     bb.log.info(`parked ${threadId} into lrq "${lrq.name}" at position ${position}${top ? " (top)" : ""}`);
+    // Attach the LRQ's assigned Outcome: its own triggers judge the thread
+    // from here on (the LRQ never runs it on a schedule of its own).
+    if (lrq.outcomeId !== null) await attachOutcomeTo(threadId, lrq.outcomeId);
     await refreshParkedCache(threadId).catch(() => undefined);
     await refreshQueuedCounts(threadId).catch(() => undefined);
     void scheduleStart(lrq).catch((cause) =>
@@ -374,6 +577,11 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.info(
         `thread ${threadId} left lrq "${lrq.name}": it ran on ${lrq.resource.providerId} while parked; bb cannot rewrite providerId from a plugin, so restore the provider in the thread menu if needed (it arrived as ${previousProvider})`,
       );
+    }
+    // The Outcome attachment was the LRQ's, not the thread's own: it leaves
+    // with the park. (Outcomes attached by anyone else stay.)
+    if (lrq !== null && lrq.outcomeId !== null) {
+      await detachOutcomeFrom(threadId, lrq.outcomeId);
     }
     bb.log.info(`unparked ${threadId}`);
     parkedCache.delete(threadId);
@@ -428,6 +636,7 @@ export default async function plugin(bb: BbPluginApi) {
       bb.sdk.threads.experimental_listPluginMetadata({ threadIds: threadIds.slice(0, 200) }),
     ]);
     const resolutionByThread = new Map<string, string | null>();
+    const blockedByThread = new Map<string, boolean>();
     for (const row of metadataRows.threads) {
       const raw = (row.metadata as Record<string, unknown> | null)?.[LRQ_METADATA_KEY];
       const stored = (raw as Record<string, unknown> | undefined)?.["resolution"];
@@ -435,6 +644,7 @@ export default async function plugin(bb: BbPluginApi) {
         row.threadId,
         stored === "done" || stored === "failed" ? stored : null,
       );
+      blockedByThread.set(row.threadId, (raw as Record<string, unknown> | undefined)?.["blocked"] === true);
     }
     const queueByLrq = new Map<string, Array<LrqEntry & { threadId: string }>>();
     const lrqById = new Map<string, Lrq | null>();
@@ -449,15 +659,27 @@ export default async function plugin(bb: BbPluginApi) {
       if (!lrqById.has(entry.lrqId)) lrqById.set(entry.lrqId, await readLrq(entry.lrqId));
       const lrq = lrqById.get(entry.lrqId) ?? null;
       const index = queue.findIndex((candidate) => candidate.threadId === entry.threadId);
+      // The effective top pool skips blocked threads (they hold no slot).
+      const pool =
+        lrq !== null
+          ? effectiveTopPool(
+              queue.map((candidate) => ({
+                threadId: candidate.threadId,
+                blocked: blockedByThread.get(candidate.threadId) ?? false,
+              })),
+              lrq.topPoolSize,
+            )
+          : new Set<string>();
       result.push({
         threadId: entry.threadId,
         lrqId: entry.lrqId,
         position: index === -1 ? null : index,
-        inTopPool: lrq !== null && index !== -1 && index < lrq.topPoolSize,
+        inTopPool: lrq !== null && pool.has(entry.threadId),
         lrqName: lrq?.name ?? null,
         lrqColor: lrq?.color ?? null,
         topPoolSize: lrq?.topPoolSize ?? null,
         resolution: resolutionByThread.get(entry.threadId) ?? null,
+        blocked: blockedByThread.get(entry.threadId) ?? false,
       });
     }
     return { assignments: result };
@@ -475,23 +697,32 @@ export default async function plugin(bb: BbPluginApi) {
         index: null,
         topPoolSize: null,
         resolution: null,
+        blocked: false,
       };
     }
     const lrq = await readLrq(row["lrqId"]);
     const queue = lrq === null ? [] : await lrqQueue(lrq.id);
     const index = queue.findIndex((candidate) => candidate.threadId === threadId);
     const resolution = row["resolution"] === "done" || row["resolution"] === "failed" ? (row["resolution"] as "done" | "failed") : null;
-    const position: "top-pool" | "queued" =
-      lrq !== null && index !== -1 && index < lrq.topPoolSize ? "top-pool" : "queued";
+    const blocked = row["blocked"] === true;
+    const pool =
+      lrq !== null
+        ? effectiveTopPool(
+            queue.map((candidate) => ({ threadId: candidate.threadId, blocked: candidate.blocked === true })),
+            lrq.topPoolSize,
+          )
+        : new Set<string>();
+    const position: "top-pool" | "queued" = lrq !== null && pool.has(threadId) ? "top-pool" : "queued";
     return {
       threadId,
-      position: resolution ?? position,
+      position: resolution ?? (blocked ? ("blocked" as const) : position),
       lrqId: row["lrqId"],
       lrqName: lrq?.name ?? null,
       lrqColor: lrq?.color ?? null,
       index: index === -1 ? null : index,
       topPoolSize: lrq?.topPoolSize ?? null,
       resolution,
+      blocked,
     };
   }
 
@@ -565,159 +796,6 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  // ---- The per-thread Outcome override --------------------------------------
-  //
-  // A parked thread may carry its own Outcomes — attached directly, or
-  // through the persona it runs as. Those attachments are the thread-specific
-  // judgment the user armed, so when the LRQ's assigned Outcome shares a
-  // trigger kind with any of them, the LRQ Outcome yields on that thread:
-  // the queue stops polling/running its Outcome there and the thread's own
-  // armed triggers judge it instead. Outcomes carry only trigger RULES, so
-  // the overlap check compares rule kinds (see lrq.ts).
-
-  /**
-   * Per-thread override notes, for the settings card and the CLI: which
-   * threads the LRQ's Outcome yields on, and why (the shared trigger kinds).
-   * Bounded — the sweep refreshes it for every parked thread.
-   */
-  interface OutcomeOverrideNote {
-    threadId: string;
-    /** The thread's attached Outcome ids (direct + persona-carried) that overlap. */
-    outcomeIds: string[];
-    /** The trigger kinds the LRQ Outcome shares with them. */
-    sharedTriggerKinds: string[];
-  }
-  const outcomeOverrides = new Map<string, OutcomeOverrideNote[]>();
-
-  /** One Outcome's trigger rules, read through the Outcomes library. */
-  async function readOutcomeTriggers(outcomeId: string): Promise<TriggerRuleLike[] | null> {
-    try {
-      const read = await callOutcomes("listOutcomes", {}, outcomesListOutcomesOutput);
-      const outcome = read.outcomes.find((candidate) => candidate.id === outcomeId);
-      if (outcome === undefined) return null;
-      const triggers = outcome.triggers;
-      if (triggers === undefined) return [];
-      return triggers.filter(
-        (rule): rule is TriggerRuleLike =>
-          typeof rule === "object" && rule !== null && !Array.isArray(rule),
-      );
-    } catch (cause) {
-      bb.log.debug(
-        `outcome ${outcomeId} triggers unreadable: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-      return null;
-    }
-  }
-
-  /** The persona's attached Outcome ids (empty when Personas is absent). */
-  async function personaOutcomeIds(personaId: string): Promise<string[]> {
-    try {
-      const read = await bb.sdk.plugins.callRpc({
-        pluginId: "personas",
-        method: "listPersonas",
-        input: null,
-        outputSchema: personasListOutput,
-      });
-      const persona = read.personas.find((candidate) => candidate.id === personaId);
-      return persona?.outcomeIds ?? [];
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Whether the LRQ's assigned Outcome yields on one parked thread: the
-   * thread's attached Outcomes (direct, plus its persona's) are gathered,
-   * and any trigger-kind overlap with the LRQ Outcome disables it there.
-   * Unreadable pieces degrade quietly — the LRQ keeps its Outcome.
-   */
-  async function lrqOutcomeYieldsOn(lrq: Lrq, threadId: string): Promise<OutcomeOverrideNote | null> {
-    if (lrq.outcomeId === null) return null;
-    const lrqTriggers = await readOutcomeTriggers(lrq.outcomeId);
-    if (lrqTriggers === null || lrqTriggers.length === 0) return null;
-
-    // The thread's attached Outcomes: direct attachments, plus whatever the
-    // persona it runs as attaches. Deduped, and the LRQ's own Outcome never
-    // counts as "the thread's own".
-    const direct = new Set<string>();
-    try {
-      const read = await callOutcomes("listAttachments", { threadId }, outcomesListAttachmentsOutput);
-      for (const row of read.attachments) {
-        if (row.threadId === threadId) {
-          for (const id of row.outcomeIds) direct.add(id);
-        }
-      }
-    } catch (cause) {
-      bb.log.debug(
-        `attachments for ${threadId} unreadable: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-    }
-    let personaId: string | null = null;
-    try {
-      const thread = await bb.sdk.threads.get({ threadId });
-      const candidate = (thread as { personaId?: unknown }).personaId;
-      if (typeof candidate === "string" && candidate !== "") personaId = candidate;
-    } catch {
-      // A vanished thread: only the direct attachments judge the override.
-    }
-    if (personaId === null && lrq.personaId !== null) personaId = lrq.personaId;
-    const attached = new Set(direct);
-    if (personaId !== null) {
-      for (const id of await personaOutcomeIds(personaId)) attached.add(id);
-    }
-    attached.delete(lrq.outcomeId);
-    if (attached.size === 0) return null;
-
-    // Any attached Outcome whose trigger rules overlap the LRQ Outcome's
-    // (by rule kind) disables the LRQ Outcome on this thread.
-    const shared = new Set<string>();
-    const overlapping: string[] = [];
-    for (const outcomeId of attached) {
-      const triggers = await readOutcomeTriggers(outcomeId);
-      if (triggers === null) continue;
-      let overlaps = false;
-      for (const rule of triggers) {
-        if (typeof rule.kind !== "string") continue;
-        if (lrqTriggers.some((lrqRule) => lrqRule.kind === rule.kind)) {
-          overlaps = true;
-          shared.add(rule.kind);
-        }
-      }
-      if (overlaps) overlapping.push(outcomeId);
-    }
-    if (overlapping.length === 0) return null;
-    return { threadId, outcomeIds: overlapping, sharedTriggerKinds: [...shared] };
-  }
-
-  /**
-   * The threads of one LRQ's top pool whose attached Outcomes disable the
-   * LRQ's assigned Outcome. The interval poll reads it to skip those threads;
-   * a read failure degrades to "no overrides" (the LRQ keeps its Outcome).
-   */
-  async function topPoolOutcomeOverrides(
-    lrq: Lrq,
-  ): Promise<Map<string, OutcomeOverrideNote>> {
-    const notes = new Map<string, OutcomeOverrideNote>();
-    if (lrq.outcomeId === null) return notes;
-    const queue = await lrqQueue(lrq.id);
-    for (const entry of queue.filter((candidate) => candidate.position < lrq.topPoolSize)) {
-      const note = await lrqOutcomeYieldsOn(lrq, entry.threadId).catch(() => null);
-      if (note !== null) notes.set(entry.threadId, note);
-    }
-    return notes;
-  }
-
-  /** Refresh the settings/CLI-visible override notes for one LRQ. */
-  async function refreshOutcomeOverrides(lrq: Lrq): Promise<void> {
-    try {
-      const notes = [...(await topPoolOutcomeOverrides(lrq)).values()];
-      if (notes.length === 0) outcomeOverrides.delete(lrq.id);
-      else outcomeOverrides.set(lrq.id, notes);
-    } catch {
-      // A failed refresh leaves the last notes in place; the next sweep retries.
-    }
-  }
-
   // ---- The scheduler: start the top of each queue ---------------------------
 
   // When the LRQ last sent a start nudge to each thread, keyed `${lrqId}:${threadId}`.
@@ -727,24 +805,20 @@ export default async function plugin(bb: BbPluginApi) {
   const nudgedAt = new Map<string, number>();
   const nudgeKey = (lrqId: string, threadId: string) => `${lrqId}:${threadId}`;
 
-  /**
-   * Whether an Outcome run is in flight for this LRQ (interval poll or
-   * turn-end). A run's side effects — stop, steer, resolution — land while
-   * it runs, so the start gate holds off nudges over it.
-   */
-  async function outcomeRunInFlight(lrqId: string): Promise<boolean> {
-    const state = await readRunState(lrqId).catch(() => null);
-    return state?.running === true;
-  }
+  // The thrash guard: every nudge ATTEMPT (the send call) lands here, per
+  // thread. More than THRASH_MAX_STARTS within THRASH_WINDOW_MS auto-blocks
+  // the thread instead of nudging it again — a queue starting the same
+  // thread over and over is thrashing, not work.
+  const nudgeTimes = new Map<string, number[]>();
 
   async function scheduleStart(lrq: Lrq): Promise<void> {
     const queue = await lrqQueue(lrq.id);
-    const runInFlight = await outcomeRunInFlight(lrq.id);
     const ordered: Array<{
       threadId: string;
       running: boolean;
       queued: number;
       resolved: boolean;
+      blocked: boolean;
     }> = [];
     for (const entry of queue) {
       let running = runningIds.has(entry.threadId);
@@ -764,19 +838,18 @@ export default async function plugin(bb: BbPluginApi) {
         running,
         queued: queuedCounts.get(entry.threadId) ?? 0,
         resolved,
+        blocked: entry.blocked === true,
       });
     }
     const next = nextToStart(lrq, ordered);
     if (next.threadId === null) return;
-    // The churn guard: never nudge over an in-flight Outcome run for this
-    // LRQ (its side effects may be stopping or shifting the thread, or
-    // resolving it any second), and never repeat a nudge whose turn or
-    // resolution has not landed yet. The sweep and the idle events re-ask
-    // once the run ends or the suppression window passes, so a nudge that
-    // silently failed still recovers.
+    // The churn guard: never nudge while the thread's Outcome just judged it
+    // (its verdict may still be landing), and never repeat a nudge whose
+    // turn or resolution has not landed yet. The sweep and the idle events
+    // re-ask once the windows pass, so a nudge that silently failed still
+    // recovers.
     const gate = shouldSuppressStart({
-      hasOutcome: lrq.outcomeId !== null,
-      outcomeRunInFlight: runInFlight,
+      lastOutcomeRunAt: await lastOutcomeRunAt(lrq, next.threadId),
       lastNudgedAt: nudgedAt.get(nudgeKey(lrq.id, next.threadId)) ?? null,
       now: Date.now(),
     });
@@ -784,6 +857,24 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.debug(`start nudge for ${next.threadId} held: ${gate.reason}`);
       return;
     }
+    // The thrash guard: too many start attempts within the window means the
+    // thread is being restarted over and over (a nudge loop the suppression
+    // windows cannot break). Auto-block it: the queue moves on, and the
+    // user's next message returns it to the back of the queue.
+    const nowMs = Date.now();
+    const recent = (nudgeTimes.get(next.threadId) ?? []).filter((at) => nowMs - at < THRASH_WINDOW_MS);
+    if (recent.length >= THRASH_MAX_STARTS) {
+      nudgeTimes.set(next.threadId, recent);
+      await blockThread(
+        next.threadId,
+        `auto-blocked: the queue tried to start it ${recent.length + 1} times in the last minute (thrashing)`,
+      ).catch((cause) =>
+        bb.log.debug(`auto-block failed for ${next.threadId}: ${String(cause)}`),
+      );
+      return;
+    }
+    recent.push(nowMs);
+    nudgeTimes.set(next.threadId, recent);
     bb.log.info(`starting queued thread ${next.threadId} (top of lrq "${lrq.name}")`);
     // The roster moved: the thread leaves the parked state as it starts, so
     // every reader (the Group By LRQ sidebar, the composer badge) must
@@ -794,7 +885,8 @@ export default async function plugin(bb: BbPluginApi) {
     // carries the LRQ's own resource, so the turn it starts runs on the
     // queue's provider+model even if the thread's model drifted while it was
     // below the pool. Its own queued user messages dispatch once the
-    // admission hook lets them through.
+    // admission hook lets them through. (The thrash counter above already
+    // recorded this attempt.)
     const parked = queue.find((entry) => entry.threadId === next.threadId);
     const resource = parked?.resource ?? lrq.resource;
     // Record the nudge up front: the suppression window covers the gap
@@ -823,126 +915,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  // ---- The Outcome poll: run the LRQ's Outcome against the top pool ---------
-
-  interface OutcomeRunState {
-    lastRunAt: number | null;
-    running: boolean;
-  }
-  const readRunState = (lrqId: string) => jsonKv.get<OutcomeRunState>(`${OUTCOME_RUN_KEY}${lrqId}`);
-  const writeRunState = async (lrqId: string, state: OutcomeRunState) =>
-    jsonKv.set(`${OUTCOME_RUN_KEY}${lrqId}`, state);
-
-  async function runOutcomeAgainst(
-    lrq: Lrq,
-    entry: LrqEntry & { threadId: string },
-    cause: string,
-  ): Promise<void> {
-    const result = await callOutcomes(
-      "execute",
-      {
-        id: lrq.outcomeId,
-        threadId: entry.threadId,
-        cause,
-      },
-      outcomesExecuteOutput,
-    ).catch((failure: unknown) => {
-      if (failure instanceof Error && PLUGIN_ABSENT.test(failure.message)) return null;
-      bb.log.warn(
-        `lrq "${lrq.name}" outcome run failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-      );
-      return null;
-    });
-    if (result === null) return;
-    bb.log.info(
-      `lrq "${lrq.name}" outcome ran against ${entry.threadId} (${String((result as { run?: { status?: unknown } }).run?.status ?? "unknown")})`,
-    );
-  }
-
-  /**
-   * The turn-end run: a parked thread just stopped responding, so the LRQ
-   * judges it NOW instead of waiting for the interval sweep — this is what
-   * stops the queue from looping start nudges against a thread with no work
-   * left: the Outcome resolves it done/failed before the next sweep starts
-   * anything over it. Serial with the interval poll through `running`, and
-   * the timer is not reset — a turn-end is on top of the schedule, not a
-   * replacement for it.
-   */
-  async function pollOutcomeAtTurnEnd(lrq: Lrq, threadId: string): Promise<void> {
-    if (lrq.outcomeId === null) return;
-    // The thread's own Outcomes take precedence: when its attached Outcomes
-    // (direct or persona-carried) share a trigger kind with the LRQ's
-    // Outcome, the LRQ Outcome yields here — the armed triggers judge it.
-    const override = await lrqOutcomeYieldsOn(lrq, threadId).catch(() => null);
-    if (override !== null) {
-      bb.log.info(
-        `lrq "${lrq.name}" outcome yields on ${threadId}: its attached outcomes (${override.outcomeIds.join(", ")}) share trigger(s) ${override.sharedTriggerKinds.join(", ")}`,
-      );
-      return;
-    }
-    const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
-    if (state.running) return;
-    const queue = await lrqQueue(lrq.id);
-    const index = queue.findIndex((candidate) => candidate.threadId === threadId);
-    if (index === -1 || index >= lrq.topPoolSize) return;
-    const entry = queue[index] as LrqEntry & { threadId: string };
-    const row = await parkedRow(threadId).catch(() => null);
-    if (row !== null && (row["resolution"] === "done" || row["resolution"] === "failed")) return;
-    state.running = true;
-    await writeRunState(lrq.id, state);
-    try {
-      await runOutcomeAgainst(lrq, entry, "lrq turn-end");
-    } finally {
-      state.running = false;
-      await writeRunState(lrq.id, state);
-      // The resolution may have changed: readers (the sidebar, the composer
-      // banner) and the dispatch hook's view must reconcile.
-      await refreshQueueState().catch(() => undefined);
-      // The run just ended — its resolution, shift, or keep verdict is on
-      // the threads now. Re-ask the scheduler: a `keep` verdict whose
-      // thread went idle gets its nudge back (the suppression window may
-      // still hold it), while done/failed/shifted threads stay quiet.
-      await scheduleStart(lrq).catch(() => undefined);
-    }
-  }
-
-  async function pollOutcome(lrq: Lrq): Promise<void> {
-    if (lrq.outcomeId === null) return;
-    const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
-    // The decision model is already running FOR THIS LRQ: wait — the timer
-    // resets and a later sweep picks it up.
-    if (state.running) return;
-    const now = Date.now();
-    const dueAt = (state.lastRunAt ?? 0) + lrq.outcomeIntervalMinutes * 60_000;
-    if (now < dueAt) return;
-    const queue = (await lrqQueue(lrq.id)).filter((entry) => entry.position < lrq.topPoolSize);
-    if (queue.length === 0) return;
-    // Skip the threads whose own attached Outcomes disable this LRQ Outcome:
-    // their armed triggers judge them instead of the queue's poll.
-    const overrides = await topPoolOutcomeOverrides(lrq).catch(() => new Map<string, OutcomeOverrideNote>());
-    const pollQueue = queue.filter((entry) => !overrides.has(entry.threadId));
-    for (const entry of queue) {
-      if (!overrides.has(entry.threadId)) continue;
-      const note = overrides.get(entry.threadId);
-      bb.log.debug(
-        `lrq "${lrq.name}" outcome skipped for ${entry.threadId} in the poll: its attached outcomes (${note?.outcomeIds.join(", ") ?? ""}) share trigger(s) ${note?.sharedTriggerKinds.join(", ") ?? ""}`,
-      );
-    }
-    if (pollQueue.length === 0) return;
-    state.running = true;
-    await writeRunState(lrq.id, state);
-    try {
-      for (const entry of pollQueue) {
-        await runOutcomeAgainst(lrq, entry, "lrq top-pool poll");
-      }
-    } finally {
-      state.running = false;
-      state.lastRunAt = Date.now();
-      await writeRunState(lrq.id, state);
-    }
-  }
-
-  /** One sweep: prune dead entries, resequence, start, poll. */
+  /** One sweep: prune dead entries, resequence, start. */
   async function sweep(): Promise<void> {
     for (const lrq of await listLrqs()) {
       for (const entry of await lrqQueue(lrq.id)) {
@@ -951,16 +924,13 @@ export default async function plugin(bb: BbPluginApi) {
         } catch {
           await writeEntry(entry.threadId, null).catch(() => undefined);
           nudgedAt.delete(nudgeKey(lrq.id, entry.threadId));
+          nudgeTimes.delete(entry.threadId);
         }
       }
       await resequence(lrq).catch((cause) => bb.log.debug(`resequence failed: ${String(cause)}`));
       await scheduleStart(lrq).catch((cause) =>
         bb.log.debug(`sweep start failed for ${lrq.id}: ${String(cause)}`),
       );
-      await pollOutcome(lrq).catch((cause) =>
-        bb.log.debug(`outcome poll failed for ${lrq.id}: ${String(cause)}`),
-      );
-      await refreshOutcomeOverrides(lrq).catch(() => undefined);
     }
     await refreshQueueState();
   }
@@ -985,7 +955,11 @@ export default async function plugin(bb: BbPluginApi) {
   });
   bb.events.on("thread.idle", ({ thread }) => {
     runningIds.delete(thread.id);
-    // Idle: a lower queue position may have room now.
+    // Idle: a lower queue position may have room now. (The thread's attached
+    // Outcome — the LRQ's assignment rides the thread — is judged by the
+    // Outcomes plugin's own trigger system at this same moment; the LRQ
+    // re-asks the scheduler afterward, where the recent-run gate holds the
+    // nudge until the verdict has landed.)
     void refreshQueueState().catch(() => undefined);
     void (async () => {
       await refreshQueuedCounts(thread.id).catch(() => undefined);
@@ -994,9 +968,29 @@ export default async function plugin(bb: BbPluginApi) {
       const lrq = await readLrq(row["lrqId"]).catch(() => null);
       if (lrq === null) return;
       await scheduleStart(lrq).catch(() => undefined);
-      // Turn end: judge the thread now (in addition to the interval poll), so
-      // a thread with no work left is resolved instead of loop-nudged.
-      await pollOutcomeAtTurnEnd(lrq, thread.id).catch(() => undefined);
+    })().catch(() => undefined);
+  });
+
+  // Auto-block: a parked top-pool thread asking the user a question is
+  // inactive until the user answers. Block it — the queue's remaining slots
+  // keep flowing, and the user's answer (any message) returns it to the back
+  // of the queue, from where it re-earns a top-pool slot and continues.
+  bb.events.on("interaction.pending", ({ thread }) => {
+    void (async () => {
+      const row = await parkedRow(thread.id).catch(() => null);
+      if (row === null) return;
+      if (row["blocked"] === true) return;
+      if (row["resolution"] === "done" || row["resolution"] === "failed") return;
+      const lrqId = typeof row["lrqId"] === "string" ? (row["lrqId"] as string) : null;
+      if (lrqId === null) return;
+      const lrq = await readLrq(lrqId).catch(() => null);
+      if (lrq === null) return;
+      const queue = await lrqQueue(lrq.id);
+      const pool = effectiveTopPool(queue, lrq.topPoolSize);
+      if (!pool.has(thread.id)) return; // below the pool: it is not running
+      await blockThread(thread.id, "waiting for your input (the agent asked a question)").catch(
+        (cause) => bb.log.debug(`interaction auto-block failed for ${thread.id}: ${String(cause)}`),
+      );
     })().catch(() => undefined);
   });
   bb.events.on("thread.failed", ({ thread }) => {
@@ -1095,6 +1089,18 @@ export default async function plugin(bb: BbPluginApi) {
       (message) => message.waitingOn?.kind === "plugin" && message.waitingOn.pluginId === bb.pluginId,
     );
     if (heldByUs) return { action: "proceed" };
+    // A blocked (inactive) thread holds its rows: the user's message IS the
+    // activity that unblocks it — the thread clears its blocked state and
+    // returns to the BACK of its LRQ's queue, and the row dispatches when
+    // the thread re-earns a top-pool slot.
+    const cachedRow = parkedCache.get(ctx.thread.id);
+    if (cachedRow !== undefined && cachedRow.blocked) {
+      void unblockOnActivity(ctx.thread.id);
+      return {
+        action: "wait",
+        reason: `Blocked in the Linear Resource Queue "${cachedRow.lrqName}" — your message re-queued it at the back; it dispatches when the thread reaches the top pool again.`,
+      };
+    }
     if (!parkedCache.has(ctx.thread.id)) {
       // Not cached yet: fetch the row, then decide on the next pass. Proceed
       // for now — the recheck below re-asks, and a wait here would be stale.
@@ -1188,6 +1194,9 @@ export default async function plugin(bb: BbPluginApi) {
       resolution === "done" || resolution === "failed"
         ? ((resolution as "done" | "failed"))
         : null,
+    blocked: entry.blocked === true,
+    blockedAt: entry.blockedAt ?? null,
+    blockedReason: entry.blockedReason ?? null,
   });
 
   // Discoverable: the sidebar's Group By LRQ (Spools) and any future consumer
@@ -1215,21 +1224,7 @@ export default async function plugin(bb: BbPluginApi) {
           }
           queued.push(queuedThreadDto(entry, title, resolution));
         }
-        let outcome = null;
-        if (lrq.outcomeId !== null) {
-          const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
-          outcome = {
-            id: lrq.outcomeId,
-            name: "",
-            running: state.running,
-            lastRunAt: state.lastRunAt,
-            nextRunAt:
-              state.lastRunAt === null
-                ? null
-                : state.lastRunAt + lrq.outcomeIntervalMinutes * 60_000,
-          };
-        }
-        summaries.push({ lrq, queued, outcome, overrides: outcomeOverrides.get(lrq.id) ?? [] });
+        summaries.push({ lrq, queued });
       }
       return { lrqs: summaries };
     },
@@ -1273,6 +1268,20 @@ export default async function plugin(bb: BbPluginApi) {
   async shiftOut({ threadId }) {
       await requireThread(threadId);
       return { removed: await shiftOut(threadId) };
+    },
+
+    /** Block a parked thread: inactive until the user (or the CLI) acts. */
+    async blockThread({ threadId, reason }) {
+      await requireThread(threadId);
+      const entry = await blockThread(threadId, reason ?? "");
+      return { blocked: true, entry: queuedThreadDto({ ...entry, threadId }, threadId, null) };
+    },
+
+    /** Unblock a parked thread: it returns to the BACK of its LRQ's queue. */
+    async unblockThread({ threadId }) {
+      await requireThread(threadId);
+      const entry = await unblockThread(threadId);
+      return { unblocked: entry !== null };
     },
 
     async moveIntoTopPool({ threadId }) {
@@ -1359,12 +1368,13 @@ export default async function plugin(bb: BbPluginApi) {
       pushOnto: (lrqId, threadId, top) => parkThread(lrqId, threadId, top),
       shiftOut,
       moveIntoTopPool,
+      blockThread: (threadId, reason) => blockThread(threadId, reason),
+      unblockThread: (threadId) => unblockThread(threadId),
       queueStatus: async (threadId) => {
         await requireThreadCli(threadId);
         return queueStatus(threadId);
       },
       queueOf: lrqQueue,
-      outcomeOverrides: async (lrqId: string) => outcomeOverrides.get(lrqId) ?? [],
       readMetadata: async (threadId) => {
         const metadata = await bb.sdk.threads.getPluginMetadata({ threadId });
         return (metadata as Record<string, unknown> | null) ?? null;

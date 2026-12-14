@@ -4,6 +4,21 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.18.0 — 2026-12-13
+
+### Added
+
+- **Group By LRQ: blocked/inactive rows.** A parked thread the LRQ plugin has
+  blocked (set aside pending user activity) now renders as a read-only coded
+  row in its LRQ bucket: the title goes italic, the row dims, and the
+  sub-head's whole metadata line is replaced with the static text
+  **Blocked/Inactive** — no status glyph, provider, model, or activity time.
+  Unblocking (the user's next message to the thread, or `bb lrq unblock`)
+  returns the thread to the back of its queue and the row resumes its
+  ordinary rendering. The blocked fields ride the same per-thread `lrq`
+  metadata read the grouping already performs — no new reads; the
+  `topPool` tint never paints on a blocked row.
+
 ## 0.17.8 — 2026-12-13
 
 ### Added

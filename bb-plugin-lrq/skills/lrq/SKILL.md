@@ -1,6 +1,6 @@
 ---
 name: lrq
-description: Throttle threads through the Linear Resource Queue (LRQ) plugin — park threads onto an LRQ, move them into its top pool, shift them out, resolve them done/failed with `bb lrq`, and how the queue, top pool, and Outcome polling compose. Use when the user mentions LRQ, linear resource queue, throttling thread activity, parking threads, or queueing work for later.
+description: Throttle threads through the Linear Resource Queue (LRQ) plugin — park threads onto an LRQ, move them into its top pool, shift them out, block/unblock inactive threads, resolve them done/failed with `bb lrq`, and how the queue, the Outcome attachment, and the top pool compose. Use when the user mentions LRQ, linear resource queue, throttling thread activity, parking threads, blocked/inactive threads, or queueing work for later.
 ---
 
 # Linear Resource Queue (LRQ)
@@ -16,9 +16,10 @@ fashion.
 
 ## Requirements
 
-- The **Outcomes** plugin provides the Outcome library an LRQ polls (and its
-  `pluginRpc`/`bash` side effects call `bb lrq` to resolve threads). Without
-  it, queues still throttle — only the Outcome polling is unavailable.
+- The **Outcomes** plugin provides the Outcome library an LRQ attaches to its
+  parked threads (and its `pluginRpc`/`bash` side effects call `bb lrq` to
+  resolve threads). Without it, queues still throttle — only the Outcome
+  judgment is unavailable.
 - The **Personas** plugin is optional: an LRQ may bind a persona its parked
   threads run as.
 - The queue order lives as thread plugin metadata (`lrq` under the `lrq`
@@ -35,8 +36,28 @@ carries the CRUD-able LRQ list. Each LRQ has:
 - the **resource**: one provider + model picked from bb's provider catalog;
 - the **top-pool size**: how many threads run on this LRQ at once (1 = only
   the head of the queue);
-- an optional **persona** and an **Outcome** (from the Outcomes library) with
-  a **poll interval in minutes**.
+- an optional **persona** and an **Outcome** (from the Outcomes library).
+
+## The Outcome rides the thread's own triggers
+
+The LRQ never runs its Outcome on a schedule of its own. Parking a thread
+**attaches** the LRQ's assigned Outcome to it (the Outcomes plugin's
+attachment store), so the Outcome's own trigger rules — turn end, agent
+questions, hangs, string matches — judge the thread exactly as they do for
+every other use of Outcomes, and its side effects resolve the thread through:
+
+```sh
+bb lrq mark <threadId> --resolution keep            # stay in the queue
+bb lrq mark <threadId> --resolution done            # leave, marked complete
+bb lrq mark <threadId> --resolution failed --message "why"
+```
+
+`failed` raises an event for the user: the thread is marked unread, wears the
+needs-attention notice, and carries the failure message in its timeline. The
+admission hook holds done/failed threads' messages until the resolution is
+cleared. Saving an LRQ with a different Outcome re-attaches it on every parked
+thread; shifting a thread out (or deleting the LRQ) detaches it. A thread's
+own separately attached Outcomes are never touched by any of this.
 
 ## The queue
 
@@ -51,61 +72,39 @@ carries the CRUD-able LRQ list. Each LRQ has:
 - **Top-pool promotion** is real time: when a running top-pool thread ends,
   the next queued thread starts within the sweep (about a minute) or the idle
   event, with a "[LRQ] … continue the queued work" steer. The queue does not
-  spam that steer: while its Outcome is running for the LRQ (the poll or a
-  turn-end run — its side effects may be stopping, shifting, or resolving
-  threads) the nudge holds, a nudge whose turn has not gone active yet is not
-  repeated, and done/failed-resolved threads are never nudged. A nudge whose
-  outcome never lands (a failed turn) recovers once a three-minute
-  suppression window passes.
+  spam that steer: a nudge whose turn has not gone active yet is not repeated
+  (three-minute suppression window per thread), a nudge never fires within
+  two minutes of the thread's Outcome run against it (the verdict may still
+  be landing), and done/failed-resolved threads are never nudged.
 - **Shift out** (the dropdown, `bb lrq shift`) unparks
   the thread, halts it, and restores ordinary dispatch. bb cannot rewrite a
   thread's provider from a plugin; the server log names the provider to
   restore when the LRQ's resource differs from the thread's arrival provider.
 
-## Outcome polling
+## Blocked / inactive threads
 
-When the LRQ carries an Outcome, every `outcomeIntervalMinutes` the plugin
-runs that Outcome (through the Outcomes plugin's `execute` RPC, cause
-`"lrq top-pool poll"`) against each **top-pool** thread, serially. If the
-decision model is already running FOR THIS LRQ, the poll waits — the timer
-resets and the next sweep picks it up.
+A parked thread can be **blocked** (inactive): set aside pending user
+activity. It stays parked in its LRQ — it still shows in the queue and in
+Spools' Group By LRQ (as an italic "Blocked/Inactive" row) — but:
 
-The Outcome also runs **at turn end**: when a parked top-pool thread's turn
-ends (`thread.idle`), the plugin runs it against that thread immediately
-(cause `"lrq turn-end"`), on top of the interval — the timer is not reset.
-This is what stops the queue from looping start nudges against a thread with
-no work left: the thread is resolved done/failed before the next sweep would
-nudge it again. Already-resolved threads are skipped; the run stays serial
-with the interval poll. While a run is in flight the scheduler holds its
-start nudges for that LRQ, and it re-asks right after the run ends: a
-`keep` verdict whose thread went idle gets its nudge back, while
-done/failed/shifted threads stay quiet.
+- the scheduler skips it: it holds **no top-pool slot**, and the queue flows
+  around it. An LRQ whose every thread is blocked idles until one is
+  unblocked;
+- the admission hook holds its rows;
+- the user's next message to it (or `bb lrq unblock`) clears the state and
+  returns it to the **BACK** of the queue, from where it re-earns a top-pool
+  slot through the ordinary FIFO and continues.
 
-### Thread Outcomes take precedence
+Auto-block paths (the thread also raises the needs-attention notice):
 
-A thread may carry its own Outcomes — attached directly, or through the
-persona it runs as. The plugin examines every outcome a thread carries
-against the LRQ's assigned Outcome: when ANY of the LRQ Outcome's trigger
-rules shares a trigger kind with ANY of the thread's attached Outcomes, the
-LRQ's Outcome is **disabled for that thread** — the queue skips it in the
-interval poll and at turn end, and the thread's own armed triggers (the
-Outcomes plugin's trigger system) judge it instead. Threads whose attached
-Outcomes share no trigger keep the LRQ's Outcome as before. Read the current
-overrides with `bb lrq overrides <lrqId>` or the settings card.
+- a parked top-pool thread asks the user a question (`interaction.pending`)
+  — blocked as "waiting for your input";
+- the queue tried to start the same thread more than 5 times within one
+  minute (thrashing) — blocked with that reason.
 
-The Outcome's own configuration decides
-the resolution per thread; wire it with side effects that call:
-
-```sh
-bb lrq mark <threadId> --resolution keep            # stay in the queue
-bb lrq mark <threadId> --resolution done            # leave, marked complete
-bb lrq mark <threadId> --resolution failed --message "why"
-```
-
-`failed` raises an event for the user: the thread is marked unread, wears the
-needs-attention notice, and carries the failure message in its timeline. The
-admission hook holds done/failed threads' messages until the resolution is
-cleared.
+Manual paths: `bb lrq block <threadId> [--reason …]`, the `blockThread` RPC,
+or the settings card. A done/failed resolution supersedes (and clears) the
+blocked state.
 
 ## CLI: `bb lrq`
 
@@ -114,34 +113,37 @@ bb lrq list [--json]                                  # every LRQ + its queue
 bb lrq push <threadId> --lrq <lrqId> [--top] [--json]
 bb lrq move <threadId>                               # into the top pool (head)
 bb lrq shift <threadId>                              # out of the LRQ
+bb lrq block <threadId> [--reason …]                 # block: inactive until user activity
+bb lrq unblock <threadId>                            # unblock: back of the queue
 bb lrq mark <threadId> --resolution keep|done|failed [--message …]
 bb lrq status <threadId> [--json]                    # live queue position
 bb lrq next <lrqId>                                  # the next candidate
-bb lrq overrides <lrqId> [--json]                   # threads whose own attached Outcomes disable the LRQ's Outcome
 ```
 
 ## Surfaces
 
 - **Settings page**: the LRQ cards (edit/delete) with each queue's live list —
-  position, top-pool marker, resolution badges, "↑ Top" and "Shift out" per
-  row, and the Outcome's poll state.
+  position, top-pool marker, resolution and blocked badges, "↑ Top" and
+  "Shift out" per row.
 - **Composer LRQ dropdown**: always present, always opt-in; every composer
   with a thread (chat + queued-message editor) shows the current LRQ or
   "LRQ"; picking moves the thread between LRQs or parks/unparks it. The New
   Thread orchestrator shows it dimmed (threads are parked once they exist).
 - **Sidebar row badge**: every parked thread wears its LRQ's color chip plus
   its live queue state — "top pool — running" while in the top pool,
-  "queued #N" with its queue position below it, or "marked done/failed"
-  once resolved (the tooltip carries the full position). This is the single
-  thread-facing LRQ badge; the old context-segment banner above the composer
-  was retired in its favor.
+  "queued #N" with its queue position below it, or "marked done/failed" once
+  resolved (the tooltip carries the full position). This is the single
+  thread-facing LRQ badge.
+- **Spools' Group By LRQ**: reads the parked positions from the same
+  per-thread metadata; blocked threads render as a read-only italic row whose
+  sub-head is replaced with the static text "Blocked/Inactive".
 - **Live-reload contract**: every server-side state change publishes the
-  `lrq-changed` realtime channel (park, shift, move, delete, roster save,
-  every sweep pass, every thread going idle), and Spools' Group By LRQ view
-  re-reads on that channel, on reconnect, on any thread-list change, and on
-  a 15-second floor while the view shows. Any new write path that changes
-  queue or roster state MUST call `announce()` or readers go stale until the
-  next poll.
+  `lrq-changed` realtime channel (park, shift, block, unblock, move, delete,
+  roster save, every sweep pass, every thread going idle), and Spools' Group
+  By LRQ view re-reads on that channel, on reconnect, on any thread-list
+  change, and on a 15-second floor while the view shows. Any new write path
+  that changes queue or roster state MUST call `announce()` or readers go
+  stale until the next poll.
 
 ## Operating constraints
 
@@ -150,4 +152,5 @@ bb lrq overrides <lrqId> [--json]                   # threads whose own attached
 - Resolved (done/failed) threads keep their `lrq` metadata until shifted out;
   clearing the resolution is a metadata edit (`bb lrq`-adjacent tooling or
   the CLI's `mark keep` path clears nothing — shift out and re-push).
-- Deleting an LRQ unparks every thread parked into it.
+- Deleting an LRQ unparks every thread parked into it and detaches its
+  Outcome from them.

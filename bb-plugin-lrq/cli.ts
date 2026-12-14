@@ -8,7 +8,7 @@
 
 import { PluginCliError, cliCommand, defineCli } from "@get-bb/plugin-sdk";
 import type { Lrq, LrqEntry, QueueStatusInput } from "./lrq.js";
-import { queuePositionOf, nextToStart } from "./lrq.js";
+import { clearBlockedFields, queuePositionOf, nextToStart } from "./lrq.js";
 
 export interface LrqCliDeps {
   listLrqs(): Promise<Lrq[]>;
@@ -18,10 +18,12 @@ export interface LrqCliDeps {
   pushOnto(lrqId: string, threadId: string, top?: boolean): Promise<LrqEntry>;
   shiftOut(threadId: string): Promise<boolean>;
   moveIntoTopPool(threadId: string): Promise<{ moved: boolean; index: number | null }>;
+  /** Block a parked thread: inactive until the user (or the CLI) acts. */
+  blockThread(threadId: string, reason: string): Promise<LrqEntry>;
+  /** Unblock: the thread returns to the BACK of its LRQ's queue. */
+  unblockThread(threadId: string): Promise<LrqEntry | null>;
   queueStatus(threadId: string): Promise<Record<string, unknown>>;
   queueOf(lrqId: string): Promise<Array<LrqEntry & { threadId: string }>>;
-  /** Top-pool threads whose own attached Outcomes disable the LRQ's Outcome. */
-  outcomeOverrides(lrqId: string): Promise<Array<{ threadId: string; outcomeIds: string[]; sharedTriggerKinds: string[] }>>;
   readMetadata(threadId: string): Promise<Record<string, unknown> | null>;
   writeResolution(threadId: string, row: Record<string, unknown>): Promise<void>;
   raiseFailedEvent(threadId: string, message: string): Promise<void>;
@@ -52,13 +54,52 @@ export function buildLrqCli(deps: LrqCliDeps) {
             );
             for (let index = 0; index < queue.length; index++) {
               const entry = queue[index] as LrqEntry & { threadId: string };
-              lines.push(`  ${index + 1}. ${entry.threadId} (queued ${new Date(entry.queuedAt).toISOString()})`);
+              const blockedNote =
+                entry.blocked === true
+                  ? ` — BLOCKED${entry.blockedReason !== undefined && entry.blockedReason !== "" ? `: ${entry.blockedReason}` : ""}`
+                  : "";
+              lines.push(
+                `  ${index + 1}. ${entry.threadId} (queued ${new Date(entry.queuedAt).toISOString()})${blockedNote}`,
+              );
             }
           }
           if (input.options.json) {
             return { exitCode: 0, stdout: JSON.stringify(lrqs, null, 2) };
           }
           return { exitCode: 0, stdout: lines.join("\n") };
+        },
+      }),
+
+      block: cliCommand({
+        summary: "Block a parked thread: it stays parked but inactive until user activity unblocks it",
+        positionals: [{ name: "threadId", description: "The parked thread", required: true }],
+        options: {
+          reason: { type: "string", description: "Why the thread is blocked (shown to the user)" },
+        },
+        async run(input) {
+          const entry = await deps.blockThread(input.positionals.threadId, input.options.reason ?? "");
+          return {
+            exitCode: 0,
+            stdout: `Blocked ${input.positionals.threadId} in its LRQ. It stays parked, inactive, until a user message (or bb lrq unblock) returns it to the back of the queue.`,
+          };
+        },
+      }),
+
+      unblock: cliCommand({
+        summary: "Unblock a parked thread: it returns to the BACK of its LRQ's queue",
+        positionals: [{ name: "threadId", description: "The blocked thread", required: true }],
+        async run(input) {
+          const entry = await deps.unblockThread(input.positionals.threadId);
+          if (entry === null) {
+            throw new PluginCliError(
+              `${input.positionals.threadId} is not parked, or is not blocked.`,
+              { code: "not_found" },
+            );
+          }
+          return {
+            exitCode: 0,
+            stdout: `Unblocked ${input.positionals.threadId} — re-queued at the back of its LRQ (position ${entry.position}).`,
+          };
         },
       }),
 
@@ -141,7 +182,9 @@ export function buildLrqCli(deps: LrqCliDeps) {
           }
           const metadata = await deps.readMetadata(input.positionals.threadId);
           const row = {
-            ...((metadata?.["lrq"] as Record<string, unknown> | undefined) ?? {}),
+            // A terminal resolution supersedes the blocked state: done/failed
+            // threads hold their messages already, blocked or not.
+            ...clearBlockedFields((metadata?.["lrq"] as Record<string, unknown> | undefined) ?? {}),
             resolution,
             ...(input.options.message !== undefined ? { resolutionMessage: input.options.message } : {}),
             resolvedAt: Date.now(),
@@ -167,9 +210,13 @@ export function buildLrqCli(deps: LrqCliDeps) {
           if (status["position"] === "none") {
             return { exitCode: 0, stdout: `${input.positionals.threadId} is not in any LRQ.` };
           }
+          const blockedNote =
+            status["blocked"] === true && status["position"] !== "done" && status["position"] !== "failed"
+              ? " — blocked/inactive"
+              : "";
           return {
             exitCode: 0,
-            stdout: `${input.positionals.threadId}: ${String(status["position"])}${status["lrqName"] !== null ? ` in "${String(status["lrqName"])}"` : ""}${status["index"] !== null ? ` (index ${String(status["index"])} of top-pool ${String(status["topPoolSize"])})` : ""}`,
+            stdout: `${input.positionals.threadId}: ${String(status["position"])}${blockedNote}${status["lrqName"] !== null ? ` in "${String(status["lrqName"])}"` : ""}${status["index"] !== null ? ` (index ${String(status["index"])} of top-pool ${String(status["topPoolSize"])})` : ""}`,
           };
         },
       }),
@@ -183,43 +230,33 @@ export function buildLrqCli(deps: LrqCliDeps) {
             throw new PluginCliError(`No LRQ "${input.positionals.lrqId}".`, { code: "not_found" });
           }
           const queue = await deps.queueOf(lrq.id);
+          if (queue.length === 0) {
+            return { exitCode: 0, stdout: "Next candidate: (the queue is empty)." };
+          }
           // Nothing is running for the CLI's read: every parked thread counts
-          // as idle with no queued rows.
+          // as idle with no queued rows. Blocked threads hold no top-pool slot.
           const next = nextToStart(
             lrq,
-            queue.map((entry) => ({ threadId: entry.threadId, running: false, queued: 0 })),
+            queue.map((entry) => ({
+              threadId: entry.threadId,
+              running: false,
+              queued: 0,
+              blocked: entry.blocked === true,
+            })),
           );
-          void next;
-          return { exitCode: 0, stdout: `Next candidate: ${queue[0]?.threadId ?? "(the queue is empty)"}.` };
-        },
-      }),
-
-      overrides: cliCommand({
-        summary: "Threads whose own attached Outcomes disable an LRQ's Outcome",
-        positionals: [{ name: "lrqId", description: "The LRQ's id", required: true }],
-        options: { json: { type: "boolean", description: "Emit machine-readable JSON" } },
-        async run(input) {
-          const lrq = await deps.readLrq(input.positionals.lrqId);
-          if (lrq === null) {
-            throw new PluginCliError(`No LRQ "${input.positionals.lrqId}".`, { code: "not_found" });
-          }
-          const notes = await deps.outcomeOverrides(lrq.id);
-          if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(notes, null, 2) };
-          if (notes.length === 0) {
+          const blockedCount = queue.filter((entry) => entry.blocked === true).length;
+          if (next.threadId === null && blockedCount === queue.length) {
             return {
               exitCode: 0,
-              stdout: lrq.outcomeId === null
-                ? `"${lrq.name}" carries no Outcome.`
-                : `No thread in "${lrq.name}" carries attached Outcomes that disable its Outcome.`,
+              stdout: `Every thread in "${lrq.name}" is blocked/inactive — the queue idles until one is unblocked.`,
             };
           }
-          const lines = notes.map(
-            (note) =>
-              `  ${note.threadId}: LRQ outcome disabled by its attached outcomes (${note.outcomeIds.join(", ")}) sharing trigger(s) ${note.sharedTriggerKinds.join(", ")}`,
-          );
           return {
             exitCode: 0,
-            stdout: [`"${lrq.name}" — ${notes.length} thread(s) judged by their own outcomes:`, ...lines].join("\n"),
+            stdout:
+              next.threadId !== null
+                ? `Next candidate: ${next.threadId}.`
+                : `No candidate right now (${next.reason}).`,
           };
         },
       }),

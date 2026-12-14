@@ -14,8 +14,8 @@ export const lrqSchema = z.object({
   topPoolSize: z.number().int(),
   resource: z.object({ providerId: z.string(), model: z.string() }),
   personaId: z.string().nullable(),
+  /** The Outcome attached to every parked thread; its own triggers judge them. */
   outcomeId: z.string().nullable(),
-  outcomeIntervalMinutes: z.number().int(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -27,43 +27,28 @@ export const queuedThreadSchema = z.object({
   position: z.number().int(),
   queuedAt: z.number(),
   resolution: z.enum(["done", "failed"]).nullable(),
+  /** Blocked / inactive: set aside pending user activity. */
+  blocked: z.boolean().default(false),
+  blockedAt: z.number().nullable().default(null),
+  blockedReason: z.string().nullable().default(null),
 });
 
 export const queueStatusSchema = z.object({
   threadId: z.string(),
-  position: z.enum(["none", "top-pool", "queued", "done", "failed"]),
+  position: z.enum(["none", "top-pool", "queued", "blocked", "done", "failed"]),
   lrqId: z.string().nullable(),
   lrqName: z.string().nullable(),
   lrqColor: z.string().nullable(),
   index: z.number().int().nullable(),
   topPoolSize: z.number().int().nullable(),
   resolution: z.string().nullable(),
-});
-
-export const outcomeOverrideNoteSchema = z.object({
-  threadId: z.string(),
-  /** The thread's attached Outcome ids (direct + persona-carried) that overlap. */
-  outcomeIds: z.array(z.string()),
-  /** The trigger kinds the LRQ's Outcome shares with them. */
-  sharedTriggerKinds: z.array(z.string()),
+  blocked: z.boolean().default(false),
 });
 
 export const lrqSummarySchema = z.object({
   lrq: lrqSchema,
-  /** Parked threads (resolved ones excluded), in FIFO order. */
+  /** Parked threads, in FIFO order. */
   queued: z.array(queuedThreadSchema),
-  /** Outcome run state, when the LRQ carries an Outcome. */
-  outcome: z
-    .object({
-      id: z.string(),
-      name: z.string(),
-      running: z.boolean(),
-      lastRunAt: z.number().nullable(),
-      nextRunAt: z.number().nullable(),
-    })
-    .nullable(),
-  /** Top-pool threads whose own attached Outcomes disable the LRQ's Outcome. */
-  overrides: z.array(outcomeOverrideNoteSchema).default([]),
 });
 
 export const resourceOptionSchema = z.object({
@@ -112,6 +97,16 @@ export const rpcContract = defineRpcContract({
   shiftOut: {
     input: z.object({ threadId: z.string() }).strict(),
     output: z.object({ removed: z.boolean() }),
+  },
+  /** Block a parked thread: it stays parked but inactive until user activity (or `bb lrq unblock`) returns it to the back of the queue. */
+  blockThread: {
+    input: z.object({ threadId: z.string(), reason: z.string().optional() }).strict(),
+    output: z.object({ blocked: z.boolean(), entry: queuedThreadSchema }),
+  },
+  /** Unblock a parked thread: it returns to the BACK of its LRQ's queue. */
+  unblockThread: {
+    input: z.object({ threadId: z.string() }).strict(),
+    output: z.object({ unblocked: z.boolean() }),
   },
   /** Re-order one parked thread (the "move into top-pool" tooling). */
   moveIntoTopPool: {
@@ -162,6 +157,8 @@ export const rpcContract = defineRpcContract({
           lrqColor: z.string().nullable(),
           topPoolSize: z.number().int().nullable(),
           resolution: z.string().nullable(),
+          /** Blocked / inactive: set aside pending user activity. */
+          blocked: z.boolean().default(false),
         }),
       ),
     }),
@@ -203,5 +200,4 @@ export type LrqSummary = z.infer<typeof lrqSummarySchema>;
 export type QueuedThread = z.infer<typeof queuedThreadSchema>;
 export type QueueStatus = z.infer<typeof queueStatusSchema>;
 export type ResourceOption = z.infer<typeof resourceOptionSchema>;
-export type OutcomeOverrideNote = z.infer<typeof outcomeOverrideNoteSchema>;
 export type OutcomeOption = z.infer<typeof outcomeOptionSchema>;
