@@ -476,17 +476,23 @@ function normalizeSideEffect(raw: unknown, what: string, depth = 0): SideEffect 
       return { kind: "moveSection", sectionName: assertNonEmptyString(raw["sectionName"], `${what} moveSection side effect's sectionName`, { max: 120 }) };
     case "noticeUser": {
       const message = assertNonEmptyString(raw["message"], `${what} noticeUser side effect's message`, { max: 20_000 });
-      const flag = (key: string, fallback: boolean): boolean | undefined => {
-        const value = raw[key];
-        return value === undefined ? undefined : value === true;
-      };
+      const flag = (key: string): boolean | undefined =>
+        raw[key] === undefined ? undefined : raw[key] === true;
+      const stopThread = flag("stopThread");
+      const postToTimeline = flag("postToTimeline");
+      const notify = flag("notify");
+      const markUnread = flag("markUnread");
       return {
         kind: "noticeUser",
         message,
-        stopThread: flag("stopThread", true),
-        postToTimeline: flag("postToTimeline", true),
-        notify: flag("notify", true),
-        markUnread: flag("markUnread", true),
+        // Absent flags stay absent: an explicit `undefined` value in the
+        // stored blob is not a JSON value, and the RPC result serializer
+        // refuses the whole save (the engine's `?? true` reads the same
+        // defaults either way).
+        ...(stopThread !== undefined ? { stopThread } : {}),
+        ...(postToTimeline !== undefined ? { postToTimeline } : {}),
+        ...(notify !== undefined ? { notify } : {}),
+        ...(markUnread !== undefined ? { markUnread } : {}),
       };
     }
     case "userAcceptReject": {

@@ -39,6 +39,40 @@ function validInput(overrides: Partial<OutcomeInput> = {}): OutcomeInput {
 }
 
 describe("normalizeOutcome", () => {
+  it("a noticeUser side effect with omitted flags stores no undefined values", () => {
+    // Hand-authored side effects (the API, a CLI save, a plugin RPC) omit
+    // the optional flags; an explicit `undefined` in the stored blob is not
+    // a JSON value and the RPC result serializer refuses the save.
+    const outcome = normalizeOutcome(
+      validInput({
+        constraints: {
+          kind: "noul",
+          confidenceThreshold: 0.75,
+          successSlot: {
+            id: "s1",
+            label: "yes",
+            sideEffects: [{ kind: "noticeUser", message: "done" }],
+          },
+          failureSlot: {
+            id: "s2",
+            label: "no",
+            sideEffects: [{ kind: "steer", message: "not done" }],
+          },
+          belowThresholdSlot: {
+            id: "s3",
+            label: "unsure",
+            sideEffects: [{ kind: "steer", message: "unsure" }],
+          },
+        },
+      }),
+      1000,
+      500,
+    );
+    const effect = outcome.constraints.successSlot.sideEffects[0] as Record<string, unknown>;
+    expect(JSON.stringify(effect)).toBe(JSON.stringify({ kind: "noticeUser", message: "done" }));
+    expect("stopThread" in effect).toBe(false);
+  });
+
   it("round-trips a valid input, stamping updatedAt", () => {
     const outcome = normalizeOutcome(validInput(), 1000, 500);
     expect(outcome.id).toBe("oc_test");

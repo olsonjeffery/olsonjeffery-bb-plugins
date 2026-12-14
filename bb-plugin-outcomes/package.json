@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-outcomes",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Outcomes",
-    "description": "Decision-based micro-orchestration for BB threads: author an Outcome — pre-actions that collect instruction corpus from a thread, one SystemOne DMQL question, trigger rules, answer constraints, and composable side effects (bash, steer, spawn with same-project/same-worktree/same-LQR continuity helpers, section moves, plugin RPC) — then run it against any thread from the thread menu's Run Outcome dropdown, or let its triggers fire it automatically. Depends on the Basic SystemOne plugin (designation + DMQL library); the Spools plugin is optional.",
+    "description": "Decision-based micro-orchestration for BB threads: author an Outcome \u2014 pre-actions that collect instruction corpus from a thread, one SystemOne DMQL question, trigger rules, answer constraints, and composable side effects (bash, steer, spawn with same-project/same-worktree/same-LQR continuity helpers, section moves, plugin RPC) \u2014 then run it against any thread from the thread menu's Run Outcome dropdown, or let its triggers fire it automatically. Depends on the Basic SystemOne plugin (designation + DMQL library); the Spools plugin is optional.",
     "branding": {
       "icon": "Target"
     },

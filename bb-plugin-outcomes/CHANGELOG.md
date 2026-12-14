@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 — 2026-12-14
+
+- **Hand-authored side effects save again.** A `noticeUser` side effect
+  whose optional flags (stopThread, postToTimeline, notify, markUnread) are
+  omitted — the API, a CLI save, or a plugin RPC writes them that way —
+  stored explicit `undefined` values, which are not JSON values; the RPC
+  result serializer refused the whole save with a 500. Absent flags now
+  stay absent (the engine's `?? true` reads the same defaults either way).
+  1 new test (82 total).
+
 ## 0.8.0 — 2026-12-14
 
 - **Auto-triggers default ON.** The trigger system (turn-end, hang,
