@@ -89,6 +89,11 @@ export const rpcContract = defineRpcContract({
         threadId: z.string(),
         /** Park at the head of the queue instead of the tail. */
         top: z.boolean().optional(),
+        /** Skip the entry halt: for a thread parked the moment it was
+         * created (the pending park, the spawn-continuity park), where the
+         * in-flight turn IS the thread's queued work and halting it would
+         * kill the spawn and fire every attached Outcome on the idle. */
+        halt: z.boolean().optional(),
       })
       .strict(),
     output: z.object({ entry: queuedThreadSchema }),

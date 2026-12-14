@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0 — 2026-12-14
+
+- **`modelStopped` means what it says.** The trigger rule matched EVERY
+  turn-end unconditionally, so any attached Outcome fired on every turn a
+  thread finished — including the idle a park's halt or a user's stop
+  produced seconds into a thread's life, judging (and through its side
+  effects stopping or restarting) threads that had never worked. It now
+  matches a turn-end that ended WITHOUT an answer (a halt, a crash, a
+  stall) — the complement of `afterEveryAnswer`, which is what the name
+  always promised. 1 updated + 1 new test (82 total).
+- **The self-stop loop guard.** When one of this plugin's own side effects
+  stops a thread (failThread, noticeUser's or userAcceptReject's
+  stopThread), the stop's `thread.idle` was another turn-end moment: the
+  Outcome judged the thread again (cooldown permitting), fired its stop
+  again, steered it back to life — a stop/judge/stop loop. Turn-end
+  evaluations for a thread this plugin stopped within the last 2 minutes
+  are held (logged at debug).
+- **The spawn-continuity LRQ park no longer halts the fresh spawn** (the
+  LRQ's `pushOnto halt: false`): the spawned thread's in-flight turn is
+  its queued work.
+
 ## 0.8.1 — 2026-12-14
 
 - **Hand-authored side effects save again.** A `noticeUser` side effect

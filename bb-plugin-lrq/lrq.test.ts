@@ -162,6 +162,18 @@ describe("effectiveTopPool", () => {
     );
     expect([...pool]).toEqual(["b", "c"]);
   });
+
+  it("a resolved thread holds no slot: its work is over", () => {
+    const pool = effectiveTopPool(
+      [
+        { threadId: "a", resolved: true },
+        { threadId: "b" },
+        { threadId: "c" },
+      ],
+      2,
+    );
+    expect([...pool]).toEqual(["b", "c"]);
+  });
 });
 
 describe("nextToStart", () => {

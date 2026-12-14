@@ -25,9 +25,15 @@ function snapshot(overrides: Partial<TriggerSnapshot> = {}): TriggerSnapshot {
 }
 
 describe("matchRule", () => {
-  it("matches modelStopped and afterEveryAnswer at turn end only", () => {
-    expect(matchRule({ kind: "modelStopped" }, snapshot())).toBe("");
+  it("modelStopped matches a turn-end without an answer only", () => {
+    // "The model stopped responding": the turn ended with NO final answer.
+    // A healthy completion (an answer exists) never fires it — matching
+    // every turn-end judged (and often stopped) threads that had not even
+    // started working.
+    expect(matchRule({ kind: "modelStopped" }, snapshot({ lastAssistantText: null }))).toBe("");
+    expect(matchRule({ kind: "modelStopped" }, snapshot())).toBeNull();
     expect(matchRule({ kind: "modelStopped" }, snapshot({ kind: "interaction" }))).toBeNull();
+    // afterEveryAnswer is its complement: a turn-end WITH an answer.
     expect(matchRule({ kind: "afterEveryAnswer" }, snapshot())).toBe("");
     expect(
       matchRule({ kind: "afterEveryAnswer" }, snapshot({ lastAssistantText: null })),

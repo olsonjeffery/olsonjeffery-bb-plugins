@@ -68,6 +68,11 @@ own separately attached Outcomes are never touched by any of this.
 - **Pushing a thread in** (the composer's LRQ dropdown, `bb lrq push`, or the
   settings card) halts the thread's in-progress activity, narrows it to the
   LRQ's model, and appends it to the FIFO queue. `--top` parks at the head.
+  The DEFERRED parks (the new-thread orchestrator's pending park, the
+  Outcomes spawn-continuity's assignSameLrq) do NOT halt: the thread was
+  created that instant, and its in-flight spawn turn IS its queued work —
+  halting it would kill the spawn and fire every Outcome attached to it on
+  the resulting idle.
 - **In-LRQ behavior**: while below the top pool the thread cannot run; every
   message sent to it queues (visible as a held row above its composer) and
   dispatches the moment the thread becomes shiftable into the top pool.
@@ -99,9 +104,10 @@ Spools' Group By LRQ (as an italic "Blocked/Inactive" row) — but:
   detaches with it, so no Outcome evaluates an inactive thread (blocked and
   Outcome judgment are orthogonal); unblocking re-arms the LRQ's CURRENT
   assignment;
-- the user's next message to it (or `bb lrq unblock`) clears the state and
-  returns it to the **BACK** of the queue, from where it re-earns a top-pool
-  slot through the ordinary FIFO and continues.
+- **blocking demotes it to the BACK of its queue immediately**, and the
+  user's next message to it (or `bb lrq unblock`) keeps it there — inactive
+  threads live at the FIFO tail, from where they re-earn a top-pool slot
+  through the ordinary FIFO and continue.
 
 Manual paths first, then auto-block (the thread also raises the
 needs-attention notice):
@@ -168,7 +174,11 @@ bb lrq next <lrqId>                                  # the next candidate
   the queue flows around it. Parking an archived thread fails legibly; a
   failed start nudge logs at WARN.
 - Resolved (done/failed) threads keep their `lrq` metadata until shifted out;
-  clearing the resolution is a metadata edit (`bb lrq`-adjacent tooling or
-  the CLI's `mark keep` path clears nothing — shift out and re-push).
+  they hold **no top-pool slot**, and the `mark` path demotes them to the
+  BACK of the queue at the moment of the resolution, so the vacated pool
+  seat promotes the next queued thread immediately (a resolved head can
+  never starve the queue behind it). Clearing the resolution is a metadata
+  edit (`bb lrq`-adjacent tooling or the CLI's `mark keep` path clears
+  nothing — shift out and re-push).
 - Deleting an LRQ unparks every thread parked into it and detaches its
   Outcome from them.

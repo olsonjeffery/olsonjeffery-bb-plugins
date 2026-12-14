@@ -56,12 +56,17 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Question**: the uniqueName of one DMQL entry (`noul` | `choice` | `score`).
   The constraints' kind must match the entry's kind — the run refuses otherwise.
 - **Trigger rules** (zero or more, OR'd, first-to-match wins, throttled per
-  (thread, outcome) by the cooldown setting): `modelStopped`, `agentQuestion`
+  (thread, outcome) by the cooldown setting): `modelStopped` (a turn-end
+  that ended WITHOUT an answer — a halt, a crash, a stall; the complement
+  of `afterEveryAnswer`), `agentQuestion`
   (optional content injection), `hung` (minutes), `repetitiveToolCalls`
   (threshold/window, optional content injection), `contextWindow` (percent,
   evaluated at turn end), `afterEveryAnswer`, `stringMatch` (exact
   case-sensitive needles scanned over fresh thread-event output and, at turn
   end, the last answer).
+  A turn-end whose thread this plugin's own side effects stopped within the
+  last two minutes is not evaluated at all — the self-stop loop guard
+  (judging a thread the plugin just stopped would fire its stop again).
 - **Answer constraints**: per kind — `noul` has success/failure/below-threshold
   slots; `choice` has one slot per choice plus below-threshold; `score` has one
   ascending point slot per spectrum position plus below-threshold. The answer's

@@ -37,7 +37,12 @@ export interface TriggerSnapshot {
 export function matchRule(rule: TriggerRule, snapshot: TriggerSnapshot): string | null {
   switch (rule.kind) {
     case "modelStopped":
-      return snapshot.kind === "turn-end" ? "" : null;
+      // "The model stopped responding": the turn ended WITHOUT an answer —
+      // a halt, a crash, a stall that never produced final text. Matching
+      // every turn-end fired the Outcome on healthy completions (and on the
+      // idle a park's halt or a user's stop produced), judging and often
+      // stopping threads that had not even started working.
+      return snapshot.kind === "turn-end" && snapshot.lastAssistantText === null ? "" : null;
     case "afterEveryAnswer":
       return snapshot.kind === "turn-end" && snapshot.lastAssistantText !== null ? "" : null;
     case "agentQuestion":

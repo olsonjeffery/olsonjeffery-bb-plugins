@@ -508,7 +508,10 @@ export default async function plugin(bb: BbPluginApi) {
       await bb.sdk.plugins.callRpc({
         pluginId: "lrq",
         method: "pushOnto",
-        input: { lrqId, threadId, top } as never,
+        // No halt: the spawned thread's in-flight turn IS its queued work,
+        // and halting it would kill the spawn and fire every Outcome
+        // attached to it on the resulting idle.
+        input: { lrqId, threadId, top, halt: false } as never,
         outputSchema: z.unknown() as never,
       });
     },
@@ -548,6 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
     },
     stopThread: async (threadId) => {
+      noteThreadStopped(threadId);
       await bb.sdk.threads.stop({ threadId });
     },
     raiseNoticeFlag: async (threadId, message, runId) => {
@@ -615,6 +619,7 @@ export default async function plugin(bb: BbPluginApi) {
       } catch (cause) {
         bb.log.debug(`failThread message skipped: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
+      noteThreadStopped(threadId);
       await bb.sdk.threads.stop({ threadId });
     },
     sections: async () => {
@@ -889,9 +894,34 @@ export default async function plugin(bb: BbPluginApi) {
     activeCooldown = new TriggerCooldown(window);
   });
 
+  // The self-stop loop guard: when one of this plugin's OWN side effects
+  // stops a thread (failThread, noticeUser's stopThread, userAcceptReject's
+  // stop), the stop's thread.idle is a turn-end moment — and judging the
+  // thread again right there (its Outcome firing its stop again, steering it
+  // back to life, ...) is a self-feedback loop that keeps a thread the user
+  // or the Outcome itself just stopped. Turn-end evaluations for a thread
+  // this plugin stopped within the window are held.
+  const SELF_STOP_SUPPRESS_MS = 2 * 60_000;
+  const selfStoppedAt = new Map<string, number>();
+  const noteThreadStopped = (threadId: string): void => {
+    selfStoppedAt.set(threadId, Date.now());
+  };
+
   async function evaluateSnapshot(snapshot: TriggerSnapshot): Promise<void> {
     const engine = await readEngineSettings();
     if (!engine.autoTriggersEnabled) return;
+    if (snapshot.kind === "turn-end") {
+      const stoppedAt = selfStoppedAt.get(snapshot.threadId);
+      if (stoppedAt !== undefined) {
+        if (Date.now() - stoppedAt < SELF_STOP_SUPPRESS_MS) {
+          bb.log.debug(
+            `turn-end evaluation held for ${snapshot.threadId}: this plugin's own side effect stopped it ${Math.round((Date.now() - stoppedAt) / 1000)}s ago`,
+          );
+          return;
+        }
+        selfStoppedAt.delete(snapshot.threadId);
+      }
+    }
     // The attachment gate: an Outcome's triggers watch only the threads it
     // is attached to (the "Attach Outcome to this Thread" surfaces arm it).
     const attached = new Set(await readAttachments(snapshot.threadId));

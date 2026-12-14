@@ -28,6 +28,8 @@ function makeHost(threads: FakeThread[] = []) {
   const store = new Map<string, FakeThread>(threads.map((thread) => [thread.id, thread]));
   const queued = new Map<string, Array<Record<string, unknown>>>();
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
+  /** The threads the plugin asked core to stop (the park's entry halt). */
+  const stops: string[] = [];
   const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
   /** Completed run records the Outcomes library reports (runId → row). */
   const outcomeRunsStore = new Map<string, { threadId: string | null; startedAt: number }>();
@@ -74,7 +76,10 @@ function makeHost(threads: FakeThread[] = []) {
           return metadata;
         },
         update: async () => ({}),
-        stop: async () => ({}),
+        stop: async (args: { threadId?: string }) => {
+          stops.push(args.threadId ?? "");
+          return {};
+        },
         send: async (args: { threadId?: string; model?: string; input?: unknown }) => {
           sent.push(args);
           return {};
@@ -169,6 +174,7 @@ function makeHost(threads: FakeThread[] = []) {
     store,
     queued,
     sent,
+    stops,
     outcomeRuns,
     outcomeRunsStore,
     attachments,
@@ -486,6 +492,68 @@ describe("the LRQ server", () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     const status = await rpc(host, "queueStatus", { threadId: "th_new" });
     expect(status.position).toBe("top-pool");
+  });
+
+  it("the pending park does not halt the fresh thread's spawn turn", async () => {
+    const lrq = await saveLrq(host);
+    host.store.set("th_new", { id: "th_new", title: "New", status: "idle", metadata: null });
+    await rpc(host, "armPendingPark", { projectId: "project-1", lrqId: lrq.id });
+    await host.harness.behavior.emitThreadEvent("thread.created", {
+      thread: makeThreadResponse({ id: "th_new", projectId: "project-1", createdAt: Date.now() }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // The in-flight spawn turn IS the queued work: halting it kills the
+    // spawn and fires every Outcome attached to the thread on the idle.
+    expect(host.stops).not.toContain("th_new");
+  });
+
+  it("an explicit push onto an LRQ still halts the thread's in-flight turn", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    expect(host.stops).toContain("th_a");
+    // The spawn-continuity park opts out of the halt explicitly.
+    host.stops.length = 0;
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b", halt: false });
+    expect(host.stops).not.toContain("th_b");
+  });
+
+  it("blocking a thread demotes it to the BACK of its queue", async () => {
+    const lrq = await saveLrq(host, { topPoolSize: 2 });
+    host.store.set("th_c", { id: "th_c", title: "Gamma", status: "idle", metadata: null });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_c" });
+    await host.harness.behavior.runCli(["block", "th_a"]);
+    const list = await rpc(host, "listLrqs", null);
+    const ids = list.lrqs[0]?.queued.map((row) => row.threadId);
+    // The blocked head sinks to the bottom: b and c fill the pool of 2.
+    expect(ids).toEqual(["th_b", "th_c", "th_a"]);
+  });
+
+  it("marking a thread done demotes it to the BACK and promotes the next", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "done"]);
+    const list = await rpc(host, "listLrqs", null);
+    const rows = list.lrqs[0]?.queued ?? [];
+    // The resolved head sinks to the bottom, wearing its resolution; the
+    // queue behind it promotes into the vacated pool slot.
+    expect(rows.map((row) => row.threadId)).toEqual(["th_b", "th_a"]);
+    expect(rows[1]?.resolution).toBe("done");
+  });
+
+  it("a resolved head holds no top-pool slot: the queue promotes past it", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await host.harness.behavior.runCli(["mark", "th_a", "--resolution", "done"]);
+    // The demoted resolved thread sits below the pool; the scheduler's next
+    // pass starts the promoted thread, never the resolved one.
+    host.sent.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect(host.sent.some((send) => send.threadId === "th_b")).toBe(true);
+    expect(host.sent.some((send) => send.threadId === "th_a")).toBe(false);
   });
 
   // — The lrq-changed channel covers every state change readers hold —

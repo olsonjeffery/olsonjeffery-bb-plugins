@@ -68,7 +68,10 @@ describe("normalizeOutcome", () => {
       1000,
       500,
     );
-    const effect = outcome.constraints.successSlot.sideEffects[0] as Record<string, unknown>;
+    const noul = outcome.constraints as {
+      successSlot: { sideEffects: Array<Record<string, unknown>> };
+    };
+    const effect = noul.successSlot.sideEffects[0];
     expect(JSON.stringify(effect)).toBe(JSON.stringify({ kind: "noticeUser", message: "done" }));
     expect("stopThread" in effect).toBe(false);
   });

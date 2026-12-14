@@ -207,7 +207,8 @@ export default async function plugin(bb: BbPluginApi) {
       lrq.outcomeId ?? "",
       String(lrq.topPoolSize),
       ...queue.map(
-        (entry) => `${entry.threadId}:${entry.position}:${entry.blocked === true ? "b" : "q"}`,
+        (entry) =>
+          `${entry.threadId}:${entry.position}:${entry.blocked === true ? "b" : entry.resolution !== undefined ? "r" : "q"}`,
       ),
     ].join("|");
   }
@@ -350,11 +351,22 @@ export default async function plugin(bb: BbPluginApi) {
       throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
     }
     if (entry.blocked !== true) await haltThread(threadId);
+    // An inactive thread sinks to the BACK of its queue immediately: it
+    // holds no top-pool slot anyway, and the order it left off at must not
+    // come back when it is unblocked (unblocking re-stamps to the back
+    // too — the FIFO tail is where inactive threads live).
+    const queue = await lrqQueue(lrqId);
+    const positions = queue
+      .filter((candidate) => candidate.threadId !== threadId)
+      .map((candidate) => candidate.position);
+    const backPosition = positions.length === 0 ? 0 : Math.max(...positions) + 1;
     const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
       [key: string]: JsonValue;
     };
     const nextRow: Record<string, unknown> = {
       ...(row as Record<string, unknown>),
+      position: backPosition,
+      queuedAt: Date.now(),
       blocked: true,
       blockedAt: Date.now(),
       blockedReason: reason,
@@ -591,7 +603,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   // ---- Park / unpark / move -------------------------------------------------
 
-  async function parkThread(lrqId: string, threadId: string, top = false): Promise<LrqEntry> {
+  async function parkThread(
+    lrqId: string,
+    threadId: string,
+    top = false,
+    halt = true,
+  ): Promise<LrqEntry> {
     const lrq = await readLrq(lrqId);
     if (lrq === null) throw new LrqError(`No LRQ ${lrqId}.`, { code: "not_found" });
     const thread = await bb.sdk.threads.get({ threadId }); // throws when unknown
@@ -601,8 +618,12 @@ export default async function plugin(bb: BbPluginApi) {
         { code: "not_writable" },
       );
     }
-    // 1. All in-progress model/agent activity halts on entry.
-    await haltThread(threadId);
+    // 1. All in-progress model/agent activity halts on entry — EXCEPT for a
+    // thread being parked the moment it was created (the pending park, the
+    // spawn-continuity park): halting there kills the very spawn turn that
+    // IS the thread's queued work, and the resulting idle fires every
+    // Outcome attached to it before it ever ran.
+    if (halt) await haltThread(threadId);
     // 2. The thread narrows to the LRQ's resource from here on. (bb's thread
     // update carries the model, not the provider; the provider narrowing is
     // enforced through the persona binding and the outcome poll's corpus.)
@@ -769,6 +790,9 @@ export default async function plugin(bb: BbPluginApi) {
               queue.map((candidate) => ({
                 threadId: candidate.threadId,
                 blocked: blockedByThread.get(candidate.threadId) ?? false,
+                resolved:
+                  resolutionByThread.get(candidate.threadId) === "done" ||
+                  resolutionByThread.get(candidate.threadId) === "failed",
               })),
               lrq.topPoolSize,
             )
@@ -811,7 +835,11 @@ export default async function plugin(bb: BbPluginApi) {
     const pool =
       lrq !== null
         ? effectiveTopPool(
-            queue.map((candidate) => ({ threadId: candidate.threadId, blocked: candidate.blocked === true })),
+            queue.map((candidate) => ({
+              threadId: candidate.threadId,
+              blocked: candidate.blocked === true,
+              resolved: candidate.resolution !== undefined,
+            })),
             lrq.topPoolSize,
           )
         : new Set<string>();
@@ -1193,8 +1221,11 @@ export default async function plugin(bb: BbPluginApi) {
     }
     pendingParks.delete(thread.projectId);
     try {
-      await parkThread(armed.lrqId, thread.id);
-      bb.log.info(`pending park consumed: ${thread.id} parked onto lrq ${armed.lrqId}`);
+      // No halt: the thread was created this instant, and its in-flight turn
+      // (the spawn the user just submitted) IS its queued work. Halting here
+      // kills the spawn and fires every attached Outcome on the idle.
+      await parkThread(armed.lrqId, thread.id, false, false);
+      bb.log.info(`pending park consumed: ${thread.id} parked onto lrq ${armed.lrqId} (spawn turn left running)`);
     } catch (cause) {
       bb.log.debug(
         `pending park failed for ${thread.id}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -1372,8 +1403,8 @@ export default async function plugin(bb: BbPluginApi) {
       return { deleted: await deleteLrq(id) };
     },
 
-    async pushOnto({ lrqId, threadId, top }) {
-      const entry = await parkThread(lrqId, threadId, top === true);
+    async pushOnto({ lrqId, threadId, top, halt }) {
+      const entry = await parkThread(lrqId, threadId, top === true, halt !== false);
       let title = threadId;
       try {
         const thread = await bb.sdk.threads.get({ threadId });
@@ -1515,6 +1546,53 @@ export default async function plugin(bb: BbPluginApi) {
           ...metadata,
           [LRQ_METADATA_KEY]: row as { [key: string]: JsonValue },
         });
+      },
+      markResolved: async (threadId, resolution, message) => {
+        const row = await parkedRow(threadId);
+        const lrqId = typeof row?.["lrqId"] === "string" ? (row["lrqId"] as string) : null;
+        if (row === null || lrqId === null) {
+          throw new PluginCliError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
+        }
+        // A terminal resolution supersedes the blocked state and sinks the
+        // thread to the BACK of its queue: a resolved thread holds no
+        // top-pool slot, and the demotion vacates the pool seat it kept —
+        // the next queued thread promotes through the ordinary reconcile.
+        const queue = await lrqQueue(lrqId);
+        const positions = queue
+          .filter((candidate) => candidate.threadId !== threadId)
+          .map((candidate) => candidate.position);
+        const backPosition = positions.length === 0 ? 0 : Math.max(...positions) + 1;
+        const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
+          [key: string]: JsonValue;
+        };
+        await writeEntry(threadId, {
+          ...metadata,
+          [LRQ_METADATA_KEY]: {
+            ...clearBlockedFields(row as Record<string, unknown>),
+            position: backPosition,
+            queuedAt: Date.now(),
+            resolution,
+            ...(message !== "" ? { resolutionMessage: message } : {}),
+            resolvedAt: Date.now(),
+          } as { [key: string]: JsonValue },
+        });
+        nudgedAt.delete(nudgeKey(lrqId, threadId));
+        nudgeTimes.delete(threadId);
+        bb.log.info(`marked ${threadId} ${resolution}: demoted to the back of lrq ${lrqId} (position ${backPosition})`);
+        const lrq = await readLrq(lrqId);
+        if (lrq !== null) {
+          // The demotion detaches the LRQ's Outcome (a resolved thread is not
+          // judged again) and promotes the next queued thread into the
+          // vacated pool slot.
+          await reconcileOutcomeAttachments(lrq).catch((cause) =>
+            bb.log.debug(`attachment reconcile after resolution failed: ${String(cause)}`),
+          );
+          await refreshParkedCache(threadId).catch(() => undefined);
+          void scheduleStart(lrq).catch((cause) =>
+            bb.log.debug(`start after resolution failed: ${String(cause)}`),
+          );
+        }
+        announce();
       },
       raiseFailedEvent: async (threadId, message) => {
         // A failed thread raises an event for the user: unread + the

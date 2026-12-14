@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0 — 2026-12-14
+
+- **Inactive threads live at the BACK of the queue.** Blocking a thread
+  demotes it to the back of its LRQ immediately (it held no top-pool slot
+  anyway — now its old order cannot come back either; unblocking re-stamps
+  to the back as before), and a RESOLVED (done/failed) thread holds no
+  top-pool slot and demotes to the back when its Outcome's side effect
+  marks it: the `bb lrq mark` CLI path now demotes + reconciles + promotes
+  in one step, so a resolved head can never starve the queue behind it
+  until someone shifts it out. 5 new tests (87 total); typecheck + build
+  green.
+- **Parking a fresh thread no longer kills its spawn turn.** The pending
+  park (a new-thread composer's LRQ choice) and the spawn-continuity park
+  (an Outcome's assignSameLrq) parked a thread created this instant and
+  then HALTED it — killing the very spawn turn that was the thread's
+  queued work, and the resulting idle fired every Outcome attached to it
+  (a persona's failThread stopped it again, a steer restarted it: a
+  stop/judge/stop loop over a thread that never got to run). `pushOnto`
+  takes an optional `halt: false`; the deferred parks use it. An explicit
+  push (composer, CLI) still halts in-flight work as documented.
+
 ## 0.7.0 — 2026-12-14
 
 - **Archived threads no longer jam the queue.** A parked thread that gets

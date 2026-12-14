@@ -153,6 +153,8 @@ export interface LrqEntry {
   blockedAt?: number;
   /** Why the thread was blocked (the CLI's reason, or the auto-block path). */
   blockedReason?: string;
+  /** The stored resolution, when the thread was marked done/failed. */
+  resolution?: string;
 }
 
 export const LRQ_METADATA_KEY = "lrq";
@@ -171,6 +173,10 @@ export function entryFromMetadata(metadata: Record<string, unknown> | null | und
     blocked: row["blocked"] === true,
     blockedAt: typeof row["blockedAt"] === "number" ? row["blockedAt"] : undefined,
     blockedReason: typeof row["blockedReason"] === "string" ? row["blockedReason"] : undefined,
+    resolution:
+      row["resolution"] === "done" || row["resolution"] === "failed"
+        ? (row["resolution"] as string)
+        : undefined,
   };
 }
 
@@ -264,16 +270,26 @@ export function nextToStart(
  * every thread is blocked therefore idles until one is unblocked.
  */
 export function effectiveTopPool(
-  ordered: ReadonlyArray<{ threadId: string; blocked?: boolean; archived?: boolean }>,
+  ordered: ReadonlyArray<{
+    threadId: string;
+    blocked?: boolean;
+    archived?: boolean;
+    resolved?: boolean;
+  }>,
   topPoolSize: number,
 ): Set<string> {
   const pool = new Set<string>();
   for (const entry of ordered) {
+    // A blocked (inactive) thread holds no slot: the queue flows around it.
     if (entry.blocked === true) continue;
     // An archived thread holds no slot either: it is on its way out (the
     // sweep unparks it), and a pool seat it still occupies would starve the
     // queue behind it until the next sweep pass.
     if (entry.archived === true) continue;
+    // A RESOLVED (done/failed) thread holds no slot: its work is over, and
+    // a pool seat it keeps would starve the queue behind it until it is
+    // shifted out. Resolutions demote the thread to the back of the queue.
+    if (entry.resolved === true) continue;
     pool.add(entry.threadId);
     if (pool.size >= topPoolSize) break;
   }

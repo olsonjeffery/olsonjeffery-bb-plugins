@@ -8,7 +8,7 @@
 
 import { PluginCliError, cliCommand, defineCli } from "@get-bb/plugin-sdk";
 import type { Lrq, LrqEntry, QueueStatusInput } from "./lrq.js";
-import { clearBlockedFields, queuePositionOf, nextToStart } from "./lrq.js";
+import { queuePositionOf, nextToStart } from "./lrq.js";
 
 export interface LrqCliDeps {
   listLrqs(): Promise<Lrq[]>;
@@ -26,6 +26,10 @@ export interface LrqCliDeps {
   queueOf(lrqId: string): Promise<Array<LrqEntry & { threadId: string }>>;
   readMetadata(threadId: string): Promise<Record<string, unknown> | null>;
   writeResolution(threadId: string, row: Record<string, unknown>): Promise<void>;
+  /** A terminal resolution (done/failed): writes the row AND demotes the
+   * thread to the back of its queue, so its vacated top-pool slot promotes
+   * the next queued thread immediately. */
+  markResolved(threadId: string, resolution: "done" | "failed", message: string): Promise<void>;
   raiseFailedEvent(threadId: string, message: string): Promise<void>;
 }
 
@@ -180,16 +184,14 @@ export function buildLrqCli(deps: LrqCliDeps) {
             await deps.writeResolution(input.positionals.threadId, row);
             return { exitCode: 0, stdout: `${input.positionals.threadId} stays in the queue (resolution cleared).` };
           }
-          const metadata = await deps.readMetadata(input.positionals.threadId);
-          const row = {
-            // A terminal resolution supersedes the blocked state: done/failed
-            // threads hold their messages already, blocked or not.
-            ...clearBlockedFields((metadata?.["lrq"] as Record<string, unknown> | undefined) ?? {}),
+          // A terminal resolution supersedes the blocked state and sinks the
+          // thread to the BACK of its queue: its work is over, the pool seat
+          // it held is vacated, and the next queued thread promotes now.
+          await deps.markResolved(
+            input.positionals.threadId,
             resolution,
-            ...(input.options.message !== undefined ? { resolutionMessage: input.options.message } : {}),
-            resolvedAt: Date.now(),
-          };
-          await deps.writeResolution(input.positionals.threadId, row);
+            input.options.message ?? "",
+          );
           if (resolution === "failed") {
             await deps.raiseFailedEvent(input.positionals.threadId, input.options.message ?? "");
           }
