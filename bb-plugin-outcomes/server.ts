@@ -132,7 +132,11 @@ export default async function plugin(bb: BbPluginApi) {
     autoTriggersEnabled: {
       type: "boolean",
       label: "Auto-triggers enabled",
-      default: false,
+      // Triggers ARE the Outcome system: an attached Outcome whose turn-end /
+      // hang / string-match rules never evaluate is a silent no-op (the LRQ
+      // integration rides exactly these triggers). Manual-only by default
+      // stranded every attachment; opt OUT explicitly instead.
+      default: true,
     },
     triggerCooldownMs: {
       type: "number",

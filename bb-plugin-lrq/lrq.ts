@@ -233,6 +233,7 @@ export function nextToStart(
     | { threadId: string; running: boolean; queued: number }
     | { threadId: string; running: boolean; queued: number; resolved: boolean }
     | { threadId: string; running: boolean; queued: number; blocked: boolean }
+    | { threadId: string; running: boolean; queued: number; archived: boolean }
   )[],
 ): { threadId: string | null; reason: string } {
   if (ordered.length === 0) return { threadId: null, reason: "the queue is empty" };
@@ -240,6 +241,10 @@ export function nextToStart(
   for (const entry of ordered) {
     if (!pool.has(entry.threadId)) continue; // blocked or beyond the pool
     if ("resolved" in entry && entry.resolved) continue;
+    // An archived thread cannot take a message (the send refuses with
+    // thread_not_writable): nudging it churns forever while the queue
+    // behind it starves. The sweep unparks it; the scheduler never starts it.
+    if ("archived" in entry && entry.archived) continue;
     if (!entry.running && entry.queued === 0) return { threadId: entry.threadId, reason: "ready to start" };
   }
   const blocked = ordered.filter((entry) => "blocked" in entry && entry.blocked).length;
@@ -259,12 +264,16 @@ export function nextToStart(
  * every thread is blocked therefore idles until one is unblocked.
  */
 export function effectiveTopPool(
-  ordered: ReadonlyArray<{ threadId: string; blocked?: boolean }>,
+  ordered: ReadonlyArray<{ threadId: string; blocked?: boolean; archived?: boolean }>,
   topPoolSize: number,
 ): Set<string> {
   const pool = new Set<string>();
   for (const entry of ordered) {
     if (entry.blocked === true) continue;
+    // An archived thread holds no slot either: it is on its way out (the
+    // sweep unparks it), and a pool seat it still occupies would starve the
+    // queue behind it until the next sweep pass.
+    if (entry.archived === true) continue;
     pool.add(entry.threadId);
     if (pool.size >= topPoolSize) break;
   }

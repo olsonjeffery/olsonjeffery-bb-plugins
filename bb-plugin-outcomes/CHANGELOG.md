@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 — 2026-12-14
+
+- **Auto-triggers default ON.** The trigger system (turn-end, hang,
+  string-match, agent-question) IS the Outcome system: an attached Outcome
+  whose rules never evaluate is a silent no-op, and manual-only-by-default
+  stranded every attachment — most notably the LRQ's, whose top-pool
+  threads are judged entirely by their attached Outcome's triggers. The
+  default is now enabled; turn it off explicitly in the plugin settings if
+  you want manual runs only.
+
 ## 0.7.0 — 2026-12-13
 
 - **`assignSameSpool` spawn continuity.** A fourth composable side effect:

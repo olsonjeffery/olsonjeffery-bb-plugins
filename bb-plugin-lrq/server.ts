@@ -595,6 +595,12 @@ export default async function plugin(bb: BbPluginApi) {
     const lrq = await readLrq(lrqId);
     if (lrq === null) throw new LrqError(`No LRQ ${lrqId}.`, { code: "not_found" });
     const thread = await bb.sdk.threads.get({ threadId }); // throws when unknown
+    if (thread.archivedAt !== null || thread.deletedAt !== null) {
+      throw new LrqError(
+        `The thread is ${thread.archivedAt !== null ? "archived" : "deleted"}; unarchive it before parking it into an LRQ.`,
+        { code: "not_writable" },
+      );
+    }
     // 1. All in-progress model/agent activity halts on entry.
     await haltThread(threadId);
     // 2. The thread narrows to the LRQ's resource from here on. (bb's thread
@@ -916,15 +922,18 @@ export default async function plugin(bb: BbPluginApi) {
       queued: number;
       resolved: boolean;
       blocked: boolean;
+      archived: boolean;
     }> = [];
     for (const entry of queue) {
       let running = runningIds.has(entry.threadId);
       let resolved = false;
+      let archived = false;
       try {
         const thread = await bb.sdk.threads.get({ threadId: entry.threadId });
         if (thread.status === "active" || thread.status === "starting" || thread.status === "pending") {
           running = true;
         }
+        archived = thread.archivedAt !== null || thread.deletedAt !== null;
       } catch {
         // A vanished thread counts as neither: the sweep drops its entry.
       }
@@ -936,6 +945,7 @@ export default async function plugin(bb: BbPluginApi) {
         queued: queuedCounts.get(entry.threadId) ?? 0,
         resolved,
         blocked: entry.blocked === true,
+        archived,
       });
     }
     const next = nextToStart(lrq, ordered);
@@ -1006,8 +1016,12 @@ export default async function plugin(bb: BbPluginApi) {
         originPluginId: bb.pluginId,
       });
     } catch (cause) {
-      bb.log.debug(
-        `start nudge for ${next.threadId} skipped: ${cause instanceof Error ? cause.message : String(cause)}`,
+      // A failed nudge is queue jank the user needs to see (an archived
+      // thread, a destroyed environment, a provider refusal): warn, not
+      // debug — the suppression window retries it, and the sweep prunes
+      // the threads that can never take it.
+      bb.log.warn(
+        `start nudge for ${next.threadId} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
       );
     }
   }
@@ -1017,7 +1031,20 @@ export default async function plugin(bb: BbPluginApi) {
     for (const lrq of await listLrqs()) {
       for (const entry of await lrqQueue(lrq.id)) {
         try {
-          await bb.sdk.threads.get({ threadId: entry.threadId });
+          const thread = await bb.sdk.threads.get({ threadId: entry.threadId });
+          // An ARCHIVED thread is a dead entry too: it still resolves, so the
+          // vanished-thread path above never sees it — but its sends refuse
+          // (thread_not_writable), so a parked head would churn nudges
+          // forever while the queue behind it starves. Unpark it and detach
+          // the LRQ's Outcome, exactly like a shift-out.
+          if (thread.archivedAt !== null || thread.deletedAt !== null) {
+            if (lrq.outcomeId !== null) await detachOutcomeFrom(entry.threadId, lrq.outcomeId);
+            await writeEntry(entry.threadId, null).catch(() => undefined);
+            nudgedAt.delete(nudgeKey(lrq.id, entry.threadId));
+            nudgeTimes.delete(entry.threadId);
+            forgetPoolLedger(lrq.id, entry.threadId);
+            bb.log.info(`unparked ${entry.threadId} from lrq "${lrq.name}": the thread is ${thread.archivedAt !== null ? "archived" : "deleted"}`);
+          }
         } catch {
           await writeEntry(entry.threadId, null).catch(() => undefined);
           nudgedAt.delete(nudgeKey(lrq.id, entry.threadId));

@@ -20,7 +20,11 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover.js";
 import { LrqSettingsSection } from "@/components/LrqSettingsSection.js";
-import { LrqPickerRows, useLrqAssignments, type LrqAssignment } from "@/components/LrqSurfaces.js";
+import {
+  LrqPickerRows,
+  useLrqAssignments,
+  type LrqAssignment,
+} from "@/components/LrqSurfaces.js";
 import { useLrqQuery, useLrqRpc, rpcErrorMessage } from "@/components/use-lrq.js";
 import { readableTextOn } from "@/lrq.js";
 
@@ -75,6 +79,13 @@ function LrqComposerAction({
       ? lrqList.find((lrq) => lrq.id === pendingLrqId)
       : lrqList.find((lrq) => lrq.id === currentLrqId);
 
+  // The chat badge: a created thread's live queue position next to the
+  // picker (the New Thread orchestrator never shows it — nothing is parked
+  // yet). Batched + refreshed on the lrq-changed channel, like the sidebar
+  // row badge; the thread's own assignment is the single-element read.
+  const { assignments } = useLrqAssignments(threadId === null ? [] : [threadId]);
+  const chatAssignment = threadId === null ? undefined : assignments.get(threadId);
+
   async function pick(lrqId: string | null) {
     setOpen(false);
     if (threadId === null) {
@@ -124,7 +135,10 @@ function LrqComposerAction({
   );
 
   return (
-    <div data-lrq-picker>
+    <div data-lrq-picker className="inline-flex items-center gap-1.5">
+      {chatAssignment !== undefined && chatAssignment.position !== null ? (
+        <LrqChatBadge assignment={chatAssignment} />
+      ) : null}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           disabled={busy}
@@ -160,6 +174,37 @@ function LrqComposerAction({
         </PopoverContent>
       </Popover>
     </div>
+  );
+}
+
+/**
+ * The chat badge: the parked thread's queue position, colored green while it
+ * holds a top-pool slot (emerald, like the sidebar row badge's top-pool
+ * state); blocked and resolved threads carry their state word instead of a
+ * bare position. Never rendered for the New Thread orchestrator.
+ */
+function LrqChatBadge({ assignment }: { assignment: LrqAssignment }) {
+  const name = assignment.lrqName ?? assignment.lrqId;
+  const inPool = assignment.inTopPool;
+  const resolved = assignment.resolution === "done" || assignment.resolution === "failed";
+  const label = resolved
+    ? `marked ${assignment.resolution}`
+    : assignment.blocked
+      ? "blocked"
+      : `#${(assignment.position ?? 0) + 1}`;
+  return (
+    <span
+      className="inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold"
+      style={
+        inPool && !resolved
+          ? { backgroundColor: "#10b98126", borderColor: "#10b98155", color: "#059669" }
+          : { backgroundColor: "transparent", borderColor: "var(--border)", color: "var(--muted-foreground)" }
+      }
+      title={lrqBadgeTooltip(assignment)}
+    >
+      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: assignment.lrqColor ?? "#6b7280" }} />
+      {name} {label}
+    </span>
   );
 }
 

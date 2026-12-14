@@ -150,6 +150,18 @@ describe("effectiveTopPool", () => {
     const pool = effectiveTopPool([{ threadId: "a" }, { threadId: "b", blocked: true }], 3);
     expect([...pool]).toEqual(["a"]);
   });
+
+  it("an archived thread holds no slot: the queue flows around it", () => {
+    const pool = effectiveTopPool(
+      [
+        { threadId: "a", archived: true },
+        { threadId: "b" },
+        { threadId: "c" },
+      ],
+      2,
+    );
+    expect([...pool]).toEqual(["b", "c"]);
+  });
 });
 
 describe("nextToStart", () => {
@@ -217,6 +229,19 @@ describe("nextToStart", () => {
     ]);
     // The blocked head holds no slot: b and c fill the top pool of 2.
     expect(next.threadId).toBe("b");
+  });
+
+  it("never nudges an archived top-pool thread — the send would refuse", () => {
+    const next = nextToStart(definition, [
+      { threadId: "a", running: false, queued: 0, archived: true },
+      { threadId: "b", running: false, queued: 0 },
+    ]);
+    // The archived head holds no slot and takes no nudge; b takes it.
+    expect(next.threadId).toBe("b");
+    const all = nextToStart(definition, [
+      { threadId: "a", running: false, queued: 0, archived: true },
+    ]);
+    expect(all.threadId).toBeNull();
   });
 
   it("idles when every thread is blocked", () => {

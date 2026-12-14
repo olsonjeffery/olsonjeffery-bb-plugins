@@ -138,11 +138,15 @@ bb lrq next <lrqId>                                  # the next candidate
   with a thread (chat + queued-message editor) shows the current LRQ or
   "LRQ"; picking moves the thread between LRQs or parks/unparks it. The New
   Thread orchestrator shows it dimmed (threads are parked once they exist).
+- **Chat badge**: a parked thread's chat wears a live queue-position badge
+  next to the picker — `#N` (its FIFO position), colored green while the
+  thread holds a top-pool slot; blocked and resolved threads carry their
+  state word instead. Never rendered for the New Thread orchestrator
+  (nothing is parked yet); refreshes on the `lrq-changed` channel.
 - **Sidebar row badge**: every parked thread wears its LRQ's color chip plus
   its live queue state — "top pool — running" while in the top pool,
   "queued #N" with its queue position below it, or "marked done/failed" once
-  resolved (the tooltip carries the full position). This is the single
-  thread-facing LRQ badge.
+  resolved (the tooltip carries the full position).
 - **Spools' Group By LRQ**: reads the parked positions from the same
   per-thread metadata; blocked threads render as a read-only italic row whose
   sub-head is replaced with the static text "Blocked/Inactive".
@@ -158,6 +162,11 @@ bb lrq next <lrqId>                                  # the next candidate
 
 - The sweep runs every minute; missed ticks get one catch-up run, so a
   parked thread's start survives restarts.
+- An ARCHIVED (or deleted) parked thread is a dead entry: the sweep unparks
+  it (detaching the LRQ's Outcome, like a shift-out) within a minute, and
+  until then the scheduler never nudges it and it holds no top-pool slot —
+  the queue flows around it. Parking an archived thread fails legibly; a
+  failed start nudge logs at WARN.
 - Resolved (done/failed) threads keep their `lrq` metadata until shifted out;
   clearing the resolution is a metadata edit (`bb lrq`-adjacent tooling or
   the CLI's `mark keep` path clears nothing — shift out and re-push).

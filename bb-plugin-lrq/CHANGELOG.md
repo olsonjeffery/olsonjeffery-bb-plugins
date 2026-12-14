@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0 — 2026-12-14
+
+- **Archived threads no longer jam the queue.** A parked thread that gets
+  archived (or deleted) still resolves, so the vanished-thread prune never
+  saw it — but its sends refuse with `thread_not_writable`, so an archived
+  head churned a start nudge every suppression window forever while the
+  queue behind it starved (new entries never started on their own; the user
+  had to intervene). Now: the sweep unparks archived/deleted parked threads
+  (detaching the LRQ's Outcome, like a shift-out) and the scheduler never
+  nudges one between sweeps; an archived thread holds no top-pool slot, so
+  the queue flows around it immediately; parking an archived thread fails
+  legibly; and a failed start nudge logs at WARN (it was debug-silent).
+  3 new tests (84 total); typecheck + build green.
+- **The chat badge.** A parked thread's chat (the composer action row, next
+  to the LRQ picker) carries a live queue-position badge: `#N` for its FIFO
+  position, colored green while the thread holds a top-pool slot; blocked
+  and resolved threads carry their state word instead. Never rendered for
+  the New Thread orchestrator (nothing is parked yet). Refreshes on the
+  `lrq-changed` channel like the sidebar row badge.
+
 ## 0.6.0 — 2026-12-13
 
 - **The top-pool rule is strict for Outcome attachments too.** The LRQ's

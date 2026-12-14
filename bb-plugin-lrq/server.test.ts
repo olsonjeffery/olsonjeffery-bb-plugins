@@ -20,6 +20,8 @@ interface FakeThread {
   title: string | null;
   status: string;
   metadata: Record<string, unknown> | null;
+  /** Set to make the thread archived (the sweep must unpark it). */
+  archivedAt?: number | null;
 }
 
 function makeHost(threads: FakeThread[] = []) {
@@ -48,6 +50,7 @@ function makeHost(threads: FakeThread[] = []) {
             id: thread.id,
             title: thread.title,
             status: thread.status as never,
+            archivedAt: thread.archivedAt ?? null,
           });
         },
         list: async () => [...store.values()].map((thread) => ({ id: thread.id })),
@@ -375,6 +378,49 @@ describe("the LRQ server", () => {
     const list = await rpc(host, "listLrqs", null);
     expect(list.lrqs[0]?.queued).toHaveLength(1);
     expect(list.lrqs[0]?.queued[0]?.threadId).toBe("th_b");
+  });
+
+  it("the sweep unparks an archived thread (a parked head must not jam the queue)", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await settle(); // the head's start nudge lands
+    host.store.get("th_a")!.archivedAt = Date.now();
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs[0]?.queued).toHaveLength(1);
+    expect(list.lrqs[0]?.queued[0]?.threadId).toBe("th_b");
+    // The Outcome the LRQ attached to the head detaches with the park.
+    expect(host.attachments.get("th_a")).toBeUndefined();
+    // The queue moves on: the same sweep's scheduler nudges the promoted
+    // thread instead of the archived head it just unparked.
+    expect(host.sent.some((send) => send.threadId === "th_b")).toBe(true);
+  });
+
+  it("the scheduler never nudges an archived head between sweeps", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await settle();
+    host.sent.length = 0;
+    host.store.get("th_a")!.archivedAt = Date.now();
+    // An idle event on the archived head (it can still emit one while parked)
+    // re-asks the scheduler: the thread is archived, so no nudge may go to it.
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a", archivedAt: Date.now() }),
+      lastAssistantText: null,
+    });
+    await settle();
+    expect(host.sent.some((send) => send.threadId === "th_a")).toBe(false);
+  });
+
+  it("parking an archived thread fails legibly", async () => {
+    const lrq = await saveLrq(host);
+    host.store.get("th_a")!.archivedAt = Date.now();
+    await expect(rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" })).rejects.toThrow(
+      /archived/,
+    );
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs[0]?.queued).toHaveLength(0);
   });
 
   it("the start nudge carries the LRQ's model", async () => {

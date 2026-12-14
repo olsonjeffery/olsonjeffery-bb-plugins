@@ -128,8 +128,11 @@ bb outcomes status [--json]               # trigger-system state (settings)
   one-shot.
 - `bb outcomes attach <outcomeId> --thread <threadId>`, `bb outcomes detach …`,
   and `bb outcomes attached [threadId]` manage the armed triggers from the CLI.
-- **Auto-triggers** are OFF by default; enable "Auto-triggers enabled" in the
-  plugin settings (plus a cooldown, bash timeout, and retry count there).
+- **Auto-triggers** are ON by default (outcomes 0.8.0; they are the Outcome
+  system — an attached Outcome whose triggers never evaluate is a silent
+  no-op). Disable "Auto-triggers enabled" in the plugin settings for
+  manual runs only; the cooldown, bash timeout, and retry count live there
+  too.
 
 ## Reading runs
 
