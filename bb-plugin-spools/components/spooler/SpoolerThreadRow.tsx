@@ -415,10 +415,13 @@ function SpoolerThreadRowImpl({
   // The row's trailing buttons join the tab order only while the row itself
   // holds focus: the row is the roving tab stop.
   const [rowFocusWithin, setRowFocusWithin] = useState(false);
-  // Context usage is fetched once per row, lazily on first open.
-  // `undefined` in the cache means "not resolved yet", as a marker for the
-  // in-flight fetch.
-  const contextCacheRef = useRef<ContextUsage | null | undefined>(undefined);
+  // Context usage is fetched lazily on each open — never held across opens —
+  // and kept live while the panel is open. bb's own composer context readout
+  // updates with every turn; the card reads the same store, so the two must
+  // move together: a `thread:changed` event whose event kinds name the
+  // context window (usage update, compaction, cleared context) re-reads it.
+  // The previous value stays on screen until the fresh read lands, so the
+  // panel never flickers empty between opens.
   const [context, setContext] = useState<ContextUsage | null>(null);
   const fetchThreadContext = useCallback(
     async (targetThreadId: string): Promise<ContextUsage | null> => {
@@ -452,27 +455,50 @@ function SpoolerThreadRowImpl({
     [sdk],
   );
 
-  const ensureContext = useCallback(() => {
-    if (contextCacheRef.current !== undefined) {
-      setContext(contextCacheRef.current);
-      return;
-    }
-    contextCacheRef.current = null;
+  const contextRequestRef = useRef(0);
+  const refreshContext = useCallback(() => {
+    const request = ++contextRequestRef.current;
     fetchThreadContext(thread.id)
       .then((usage) => {
-        contextCacheRef.current = usage;
+        // Only the latest read wins: a live event and an open can race.
+        if (contextRequestRef.current !== request) return;
         setContext(usage);
       })
       .catch(() => {
-        // The cache stays null: the context section is simply omitted.
+        // The read failed: the last snapshot (if any) stays on screen.
       });
   }, [fetchThreadContext, thread.id]);
 
-  // Context arrives on first open only (the cache suppresses re-fetches).
+  // A fresh read on every open: the cached snapshot must not survive a
+  // close, or the card drifts from bb's own display the moment it reopens.
   useEffect(() => {
     if (!detailsOpen) return;
-    ensureContext();
-  }, [detailsOpen, ensureContext]);
+    refreshContext();
+  }, [detailsOpen, refreshContext]);
+
+  // Live while open: the same updates bb's chat-box context readout reacts
+  // to. `eventTypes` names the stored event kinds behind the change; only
+  // the context-window ones move this readout, so turn deltas and the rest
+  // never re-fetch.
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const unsubscribe = sdk.subscribe({
+      event: "thread:changed",
+      threadId: thread.id,
+      callback: (event) => {
+        const kinds = event.metadata?.eventTypes;
+        if (!kinds) return;
+        if (
+          kinds.includes("thread/contextWindowUsage/updated") ||
+          kinds.includes("thread/compacted") ||
+          kinds.includes("thread/context/cleared")
+        ) {
+          refreshContext();
+        }
+      },
+    });
+    return unsubscribe;
+  }, [detailsOpen, refreshContext, sdk, thread.id]);
 
   useEffect(() => {
     return () => {
@@ -552,11 +578,8 @@ function SpoolerThreadRowImpl({
     onNavigate();
   };
   const toggleDetails = () => {
-    setDetailsOpen((open) => {
-      const next = !open;
-      if (next) ensureContext();
-      return next;
-    });
+    // Opening re-reads the context through the detailsOpen effect.
+    setDetailsOpen((open) => !open);
   };
   const runSwipeAction = (action: SwipeActionView, offset: number) => {
     switch (action.id) {

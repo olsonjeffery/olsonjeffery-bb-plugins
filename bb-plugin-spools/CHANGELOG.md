@@ -4,6 +4,26 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.18.1 — 2026-12-14
+
+### Fixed
+
+- **Details context bar actually fills.** The plain (uncategorised) fill
+  segment wore tone classes (`spooler-token-normal` / `-warning` /
+  `-critical`) that no CSS ever defined — the segment painted transparent
+  and the bar stayed an empty track even with a valid token count. The
+  three tones now exist in `app.css`, matching the stacked fills' hues
+  (used = primary, reserved = warning pulled toward the foreground,
+  critical = destructive).
+- **Context matches the chat-box readout, live.** The Details panel's
+  Context row read `threads.context` once on first open and cached it
+  forever, so it drifted from the context readout under the thread's
+  composer. It now re-reads on every open and, while the panel is open,
+  follows the same `thread:changed` events bb's own display reacts to —
+  only the context-window event kinds (`contextWindowUsage/updated`,
+  compaction, cleared context) trigger a re-read, so turn deltas cost
+  nothing.
+
 ## 0.18.0 — 2026-12-13
 
 ### Added

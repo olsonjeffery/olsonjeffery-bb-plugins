@@ -38,6 +38,7 @@ function sdkFakes(
   execution: Record<string, unknown> | null = null,
 ): Record<string, unknown> {
   return {
+    subscribe: () => () => {},
     threads: {
       experimental_listPluginMetadata: async () => ({ threads: [] }),
       updatePluginMetadata: async () => ({ ok: true }),

@@ -67,6 +67,7 @@ const lrqMetadataThreads: Array<{
 
 function sdkFakes(lrqAvailable: boolean) {
   return {
+    subscribe: () => () => {},
     threads: {
       update: async () => ({ ok: true }),
       archive: async () => ({ ok: true }),

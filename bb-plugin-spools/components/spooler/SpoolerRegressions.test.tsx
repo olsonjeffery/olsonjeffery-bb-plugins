@@ -65,6 +65,7 @@ const props = {
   onNavigate: () => {}, experimental_scrollElement: document.createElement("div"),
 };
 const sdk: Record<string, unknown> = {
+  subscribe: () => () => {},
   threads: {
     defaultExecutionOptions: async () => null, context: async () => ({ usage: null }),
     update: async () => ({}), unarchive: async () => ({}), markRead: async () => ({}),

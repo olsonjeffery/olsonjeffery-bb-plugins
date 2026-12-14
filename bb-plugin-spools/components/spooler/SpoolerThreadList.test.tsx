@@ -27,6 +27,7 @@ function sdkFakes(
   execution: Record<string, unknown> | null = null,
 ): Record<string, unknown> {
   return {
+    subscribe: () => () => {},
     threads: {
       defaultExecutionOptions: async () => execution,
       update: async () => ({ ok: true }),

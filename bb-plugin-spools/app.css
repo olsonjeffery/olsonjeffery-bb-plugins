@@ -2280,6 +2280,26 @@ a.spooler-row-main:hover {
   min-width: 2px;
 }
 
+/* The plain (uncategorised) fill's tones — the classes SpoolerThreadDetails
+   puts on the base segment. Same hues as the stacked fills' CATEGORY_COLOR:
+   the normal tone is the used colour, warning pulls toward the foreground
+   like reserved, critical takes the destructive surface. */
+.spooler-token-normal {
+  background: var(--primary);
+}
+
+.spooler-token-warning {
+  background: color-mix(
+    in srgb,
+    var(--warning) 78%,
+    var(--foreground)
+  );
+}
+
+.spooler-token-critical {
+  background: var(--destructive);
+}
+
 .spooler-details-bar-mark {
   position: absolute;
   top: -1px;

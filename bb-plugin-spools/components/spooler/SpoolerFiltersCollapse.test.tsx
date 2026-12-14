@@ -20,6 +20,7 @@ const COLLAPSE_KEY = "spooler-sidebar:filters-collapsed:v1";
 
 function sdkFakes(): Record<string, unknown> {
   return {
+    subscribe: () => () => {},
     threads: {
       defaultExecutionOptions: async () => null,
       update: async () => ({ ok: true }),

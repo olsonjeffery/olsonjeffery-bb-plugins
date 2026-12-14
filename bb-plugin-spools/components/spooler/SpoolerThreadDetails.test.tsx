@@ -24,6 +24,17 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
 const app = await loadPluginApp(() => import("../../app"));
 const threadList = app.threadLists[0]!;
 
+/** sdk.subscribe("thread:changed") callbacks the current fakes registered. */
+const threadChangedCallbacks = new Set<(event: unknown) => void>();
+const emitThreadChanged = (event: unknown) => {
+  for (const callback of threadChangedCallbacks) callback(event);
+};
+
+const subscribeFake = (args: { callback: (event: unknown) => void }) => {
+  threadChangedCallbacks.add(args.callback);
+  return () => threadChangedCallbacks.delete(args.callback);
+};
+
 function sdkFakes(
   context: (threadId: string) => Promise<unknown> = async () => ({
     usage: {
@@ -36,6 +47,7 @@ function sdkFakes(
   execution: unknown = null,
 ): Record<string, unknown> {
   return {
+    subscribe: subscribeFake,
     threads: {
       experimental_listPluginMetadata: async () => ({ threads: [] }),
       update: async () => ({ ok: true }),
@@ -102,6 +114,7 @@ const openDetails = (row: HTMLElement) => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  threadChangedCallbacks.clear();
 });
 
 describe("per-row chevron", () => {
@@ -238,6 +251,55 @@ describe("facts", () => {
     await waitFor(() => {
       expect(Array.from(panel2.querySelectorAll<HTMLElement>(".spooler-details-dt")).map((dt) => dt.textContent))
         .not.toContain("Context");
+    });
+  });
+
+  it("re-reads the context on bb's usage events while open; drifts never survive a reopen", async () => {
+    let usage = {
+      usedTokens: 62_000,
+      modelContextWindow: 200_000,
+      estimated: false,
+      snapshot: { autoCompactAtTokens: 160_000, categories: [] },
+    };
+    const slot = renderThreads([makeThread({ id: "live-usage" })], {
+      sdk: sdkFakes(async () => ({ usage: usage ?? null })),
+    });
+    const panel = openDetails(rowOf(slot.container)) as HTMLElement;
+    await waitFor(() => {
+      expect(panel.querySelector(".spooler-details-context-note")?.textContent).toContain("62k of 200k");
+    });
+
+    // bb reports a context-window update while the panel is open: the card
+    // must follow it — the same store the chat-box readout shows.
+    usage = { ...usage, usedTokens: 120_000 };
+    emitThreadChanged({
+      entity: "thread",
+      id: "live-usage",
+      type: "changed",
+      changes: ["events-appended"],
+      metadata: { eventTypes: ["item/agentMessage/delta", "thread/contextWindowUsage/updated"] },
+    });
+    await waitFor(() => {
+      expect(panel.querySelector(".spooler-details-context-note")?.textContent).toContain("120k of 200k");
+    });
+
+    // Turn deltas without a context event never re-read.
+    emitThreadChanged({
+      entity: "thread",
+      id: "live-usage",
+      type: "changed",
+      changes: ["events-appended"],
+      metadata: { eventTypes: ["item/agentMessage/delta"] },
+    });
+    expect(panel.querySelector(".spooler-details-context-note")?.textContent).toContain("120k of 200k");
+
+    // Closing and reopening re-reads from scratch: no stale snapshot.
+    fireEvent.click(rowOf(slot.container).querySelector(".spooler-row-toggle")!);
+    usage = { ...usage, usedTokens: 180_000 };
+    fireEvent.click(rowOf(slot.container).querySelector(".spooler-row-toggle")!);
+    const reopened = rowOf(slot.container).querySelector(".spooler-row-details") as HTMLElement;
+    await waitFor(() => {
+      expect(reopened.querySelector(".spooler-details-context-note")?.textContent).toContain("180k of 200k");
     });
   });
 });

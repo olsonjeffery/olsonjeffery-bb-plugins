@@ -19,6 +19,7 @@ const threadList = app.threadLists[0]!;
 
 function sdkFakes(): Record<string, unknown> {
   return {
+    subscribe: () => () => {},
     threads: {
       defaultExecutionOptions: async () => null,
       update: async () => ({ ok: true }),
