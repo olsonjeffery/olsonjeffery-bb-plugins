@@ -513,6 +513,42 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * Queue discipline: a parked thread BELOW the effective top pool must not
+   * be running. The deferred parks (the pending park, the spawn-continuity
+   * park) leave a fresh thread's spawn turn alive on purpose — halting it
+   * during provisioning loses the prompt outright — so instead the FIRST
+   * moment the thread is seen running below the pool (its turn going
+   * active, or a sweep pass), the turn is stopped. By then the input was
+   * accepted, so the stop leaves the turn in error WITH its input — the
+   * promotion path re-submits it verbatim through `threads.retry`, and no
+   * work is lost. A stopped turn settles as thread.failed, not idle, so no
+   * Outcome judges it on the way down.
+   */
+  async function enforceQueueDiscipline(threadId: string): Promise<void> {
+    const row = await parkedRow(threadId).catch(() => null);
+    if (row === null || typeof row["lrqId"] !== "string") return;
+    if (row["resolution"] === "done" || row["resolution"] === "failed") return;
+    const lrq = await readLrq(row["lrqId"]).catch(() => null);
+    if (lrq === null) return;
+    const queue = await lrqQueue(lrq.id);
+    const pool = effectiveTopPool(queue, lrq.topPoolSize);
+    if (pool.has(threadId)) return;
+    let running = runningIds.has(threadId);
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (thread.status === "active" || thread.status === "starting" || thread.status === "pending") {
+        running = true;
+      }
+    } catch {
+      return; // A vanished thread: the sweep prunes it.
+    }
+    if (!running) return;
+    await haltThread(threadId);
+    bb.log.info(`halted ${threadId}: it started work below the top pool of lrq "${lrq.name}"`);
+    await refreshParkedCache(threadId).catch(() => undefined);
+  }
+
   // Every queue-state change announces, so the frontend's realtime
   // subscriptions (the composer dropdown, the banner, the row badge) refresh.
   const announce = () => {
@@ -668,6 +704,19 @@ export default async function plugin(bb: BbPluginApi) {
       },
     });
     bb.log.info(`parked ${threadId} into lrq "${lrq.name}" at position ${position}${top ? " (top)" : ""}`);
+    // Queue discipline: a thread that entered with a turn ALREADY RUNNING
+    // must not keep running below the top pool. The deferred parks
+    // (halt: false) leave a fresh thread's spawn alive so the prompt is not
+    // lost — a turn that is merely provisioning (starting/pending) is left
+    // for the thread.active enforcement, which bites after the input was
+    // accepted (the stop then leaves a retryable error, and the promotion
+    // re-submits the original input). An in-flight model turn stops here.
+    const entryQueue = await lrqQueue(lrqId);
+    const entryPool = effectiveTopPool(entryQueue, lrq.topPoolSize);
+    if (!halt && thread.status === "active" && !entryPool.has(threadId)) {
+      await haltThread(threadId);
+      bb.log.info(`halted ${threadId}: it entered lrq "${lrq.name}" below the top pool while its turn was running`);
+    }
     // Strict top-pool rule: only pool members carry the LRQ's Outcome.
     // Reconcile — the new tail may be below the pool (no Outcome), or the
     // head park may demote others (detach them).
@@ -775,24 +824,26 @@ export default async function plugin(bb: BbPluginApi) {
     const result = [];
     for (const entry of entries) {
       if (!wanted.has(entry.threadId)) continue;
+      // The FULL queue: positions and the top pool are queue-wide facts.
+      // Filtering to the wanted threads first made a single-thread read (the
+      // chat badge fetches just its own thread) see a one-thread queue — the
+      // thread looked like head #1 in the top pool no matter where it sat.
       let queue = queueByLrq.get(entry.lrqId);
       if (queue === undefined) {
-        queue = (await lrqQueue(entry.lrqId)).filter((candidate) => wanted.has(candidate.threadId));
+        queue = await lrqQueue(entry.lrqId);
         queueByLrq.set(entry.lrqId, queue);
       }
       if (!lrqById.has(entry.lrqId)) lrqById.set(entry.lrqId, await readLrq(entry.lrqId));
       const lrq = lrqById.get(entry.lrqId) ?? null;
       const index = queue.findIndex((candidate) => candidate.threadId === entry.threadId);
-      // The effective top pool skips blocked threads (they hold no slot).
+      // The effective top pool skips blocked / archived / resolved threads.
       const pool =
         lrq !== null
           ? effectiveTopPool(
               queue.map((candidate) => ({
                 threadId: candidate.threadId,
-                blocked: blockedByThread.get(candidate.threadId) ?? false,
-                resolved:
-                  resolutionByThread.get(candidate.threadId) === "done" ||
-                  resolutionByThread.get(candidate.threadId) === "failed",
+                blocked: candidate.blocked === true,
+                resolved: candidate.resolution !== undefined,
               })),
               lrq.topPoolSize,
             )
@@ -1024,11 +1075,34 @@ export default async function plugin(bb: BbPluginApi) {
     // recorded this attempt.)
     const parked = queue.find((entry) => entry.threadId === next.threadId);
     const resource = parked?.resource ?? lrq.resource;
-    // Record the nudge up front: the suppression window covers the gap
-    // between send and the thread going active (or its queued rows
-    // dispatching), so a sweep landing inside that gap does not repeat the
-    // nudge — even if this send call itself never resolves.
+    // Record the start attempt up front: the suppression window covers the
+    // gap between the re-submit/nudge and the thread going active (or its
+    // queued rows dispatching), so a sweep landing inside that gap does not
+    // repeat it — even if the call itself never resolves.
     nudgedAt.set(nudgeKey(lrq.id, next.threadId), Date.now());
+    // A thread whose earlier turn was interrupted (the queue-discipline
+    // halt of a below-pool start, a stop, a failure) carries the turn it
+    // never finished: re-submit it BY REFERENCE — that IS starting the
+    // queued work, on the LRQ's model (the park narrowed it), and the
+    // original input is re-sent verbatim. Only a thread whose failed turn
+    // is not already re-queued; anything else takes the ordinary nudge.
+    try {
+      const threadNow = await bb.sdk.threads.get({ threadId: next.threadId });
+      const failed = threadNow.failedTurn;
+      if (failed !== null && failed.retryQueued !== true) {
+        await bb.sdk.threads.retry({
+          threadId: next.threadId,
+          reason: `[LRQ] The thread reached the top pool of "${lrq.name}" — its interrupted work re-submits.`,
+        });
+        bb.log.info(`re-submitted the interrupted turn of ${next.threadId} (top of lrq "${lrq.name}")`);
+        return;
+      }
+    } catch (cause) {
+      bb.log.debug(
+        `interrupted-turn re-submit skipped for ${next.threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      // Fall through to the ordinary nudge.
+    }
     try {
       await bb.sdk.threads.send({
         threadId: next.threadId,
@@ -1054,10 +1128,11 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  /** One sweep: prune dead entries, resequence, start. */
+  /** One sweep: prune dead entries, resequence, enforce, start. */
   async function sweep(): Promise<void> {
     for (const lrq of await listLrqs()) {
       for (const entry of await lrqQueue(lrq.id)) {
+        void enforceQueueDiscipline(entry.threadId).catch(() => undefined);
         try {
           const thread = await bb.sdk.threads.get({ threadId: entry.threadId });
           // An ARCHIVED thread is a dead entry too: it still resolves, so the
@@ -1108,6 +1183,10 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.active", ({ thread }) => {
     runningIds.add(thread.id);
     void refreshQueuedCounts(thread.id).catch(() => undefined);
+    // Queue discipline: a below-pool parked thread must not run. The
+    // deferred parks leave a fresh thread's spawn turn alive, so its turn
+    // going active IS the moment the pool rule bites.
+    void enforceQueueDiscipline(thread.id).catch(() => undefined);
   });
   bb.events.on("thread.idle", ({ thread }) => {
     runningIds.delete(thread.id);

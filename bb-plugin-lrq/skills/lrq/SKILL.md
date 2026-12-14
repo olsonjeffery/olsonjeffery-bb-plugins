@@ -77,14 +77,21 @@ own separately attached Outcomes are never touched by any of this.
   message sent to it queues (visible as a held row above its composer) and
   dispatches the moment the thread becomes shiftable into the top pool.
   Parked threads stay editable — queue up prompts and attachments until the
-  thread's turn.
+  thread's turn. The pool rule is ENFORCED: a thread seen running below the
+  pool (a deferred-parked fresh spawn whose turn went active, any turn that
+  starts below the pool) is halted at the first sighting — park, active
+  event, or sweep. The halt lands after the turn's input was accepted, so
+  the turn is left retryable and nothing is lost.
 - **Top-pool promotion** is real time: when a running top-pool thread ends,
   the next queued thread starts within the sweep (about a minute) or the idle
-  event, with a "[LRQ] … continue the queued work" steer. The queue does not
-  spam that steer: a nudge whose turn has not gone active yet is not repeated
-  (three-minute suppression window per thread), a nudge never fires within
-  two minutes of the thread's Outcome run against it (the verdict may still
-  be landing), and done/failed-resolved threads are never nudged.
+  event. A promoted thread carrying an interrupted turn has it re-submitted
+  verbatim (`threads.retry`) — that IS starting the queued work, on the
+  LRQ's model; anything else takes a "[LRQ] … continue the queued work"
+  steer. The queue does not spam that steer: a nudge whose turn has not gone
+  active yet is not repeated (three-minute suppression window per thread), a
+  nudge never fires within two minutes of the thread's Outcome run against
+  it (the verdict may still be landing), and done/failed-resolved threads
+  are never nudged.
 - **Shift out** (the dropdown, `bb lrq shift`) unparks
   the thread, halts it, and restores ordinary dispatch. bb cannot rewrite a
   thread's provider from a plugin; the server log names the provider to

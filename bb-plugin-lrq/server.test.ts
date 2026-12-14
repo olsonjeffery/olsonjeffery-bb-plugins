@@ -22,6 +22,8 @@ interface FakeThread {
   metadata: Record<string, unknown> | null;
   /** Set to make the thread archived (the sweep must unpark it). */
   archivedAt?: number | null;
+  /** Set to give the thread a retryable failed turn. */
+  failedTurn?: { inputAccepted: boolean; retryQueued: boolean; turnRequestId: string } | null;
 }
 
 function makeHost(threads: FakeThread[] = []) {
@@ -30,6 +32,8 @@ function makeHost(threads: FakeThread[] = []) {
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
   /** The threads the plugin asked core to stop (the park's entry halt). */
   const stops: string[] = [];
+  /** The failed turns the plugin asked core to re-submit. */
+  const retries: Array<{ threadId?: string; reason?: string }> = [];
   const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
   /** Completed run records the Outcomes library reports (runId → row). */
   const outcomeRunsStore = new Map<string, { threadId: string | null; startedAt: number }>();
@@ -53,6 +57,7 @@ function makeHost(threads: FakeThread[] = []) {
             title: thread.title,
             status: thread.status as never,
             archivedAt: thread.archivedAt ?? null,
+            failedTurn: (thread.failedTurn ?? null) as never,
           });
         },
         list: async () => [...store.values()].map((thread) => ({ id: thread.id })),
@@ -78,6 +83,10 @@ function makeHost(threads: FakeThread[] = []) {
         update: async () => ({}),
         stop: async (args: { threadId?: string }) => {
           stops.push(args.threadId ?? "");
+          return {};
+        },
+        retry: async (args: { threadId?: string; reason?: string }) => {
+          retries.push(args);
           return {};
         },
         send: async (args: { threadId?: string; model?: string; input?: unknown }) => {
@@ -175,6 +184,7 @@ function makeHost(threads: FakeThread[] = []) {
     queued,
     sent,
     stops,
+    retries,
     outcomeRuns,
     outcomeRunsStore,
     attachments,
@@ -554,6 +564,83 @@ describe("the LRQ server", () => {
     await host.harness.behavior.runSchedule("lrq-sweep");
     expect(host.sent.some((send) => send.threadId === "th_b")).toBe(true);
     expect(host.sent.some((send) => send.threadId === "th_a")).toBe(false);
+  });
+
+  it("a single-thread assignment read reports the true position and pool state", async () => {
+    // The chat badge fetches only its own thread: the batch once filtered
+    // the queue to the wanted ids first, so a lone below-pool thread looked
+    // like head #1 in the top pool.
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    const lone = await rpc(host, "threadAssignments", { threadIds: ["th_b"] });
+    expect(lone.assignments[0]?.position).toBe(1);
+    expect(lone.assignments[0]?.inTopPool).toBe(false);
+  });
+
+  it("a deferred-parked thread whose turn is running below the pool is halted at entry", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    // The fresh thread parks with its spawn turn already active (status
+    // active at the read) and lands below the pool of 1: the park stops it.
+    host.store.get("th_b")!.status = "active";
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b", halt: false });
+    expect(host.stops.filter((id) => id === "th_b")).toHaveLength(1);
+  });
+
+  it("a thread going active below the top pool is halted (the fresh spawn's turn)", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b", halt: false });
+    host.stops.length = 0;
+    // The deferred park left the spawn turn provisioning; the turn goes
+    // active (input accepted) while the thread sits below the pool.
+    host.store.get("th_b")!.status = "active";
+    await host.harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "th_b", status: "active" }),
+    });
+    await settle();
+    expect(host.stops).toContain("th_b");
+    // The top-pool thread's own turn is never touched.
+    host.stops.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: "th_a", status: "active" }),
+    });
+    await settle();
+    expect(host.stops).not.toContain("th_a");
+  });
+
+  it("the promotion re-submits a thread's interrupted turn instead of nudging", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    // th_b's turn was interrupted by the queue-discipline halt (or a stop):
+    // its input was accepted, so the failed turn is retryable. th_a shifts
+    // out, th_b promotes into the vacated slot.
+    host.store.get("th_b")!.failedTurn = {
+      inputAccepted: true,
+      retryQueued: false,
+      turnRequestId: "creq_1",
+    };
+    await rpc(host, "shiftOut", { threadId: "th_a" });
+    host.sent.length = 0;
+    host.retries.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect(host.retries.some((r) => r.threadId === "th_b")).toBe(true);
+    // The re-submit IS the start: no nudge on top of it.
+    expect(host.sent.some((send) => send.threadId === "th_b")).toBe(false);
+  });
+
+  it("a promoted thread without a failed turn takes the ordinary nudge", async () => {
+    const lrq = await saveLrq(host);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await rpc(host, "shiftOut", { threadId: "th_a" });
+    host.retries.length = 0;
+    host.sent.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect(host.retries).toHaveLength(0);
+    expect(host.sent.some((send) => send.threadId === "th_b")).toBe(true);
   });
 
   // — The lrq-changed channel covers every state change readers hold —

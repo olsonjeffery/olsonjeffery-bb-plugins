@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.0 — 2026-12-14
+
+- **Queue discipline: a below-pool thread does not run.** The deferred
+  parks (the pending park, the spawn-continuity park) leave a fresh
+  thread's spawn turn alive on purpose — halting it during provisioning
+  loses the prompt outright — but that let a fresh thread parked behind a
+  full top pool run its whole first turn. Now the pool rule bites at the
+  FIRST moment the thread is seen running below the pool: the park itself
+  (an in-flight model turn), the thread going active (the fresh spawn's
+  turn, by then with its input accepted), and every sweep pass. The stop
+  lands after the input was accepted, so the turn is left in error WITH
+  its input — and the promotion path re-submits it verbatim through
+  `threads.retry` (instead of nudging over it), so no work is lost and the
+  turn runs on the LRQ's model. A stopped turn settles as thread.failed,
+  not idle, so no Outcome judges it on the way down. 6 new tests (92
+  total); typecheck + build green.
+- **The badge's phantom "#1" fixed.** The `threadAssignments` batch
+  filtered each LRQ's queue to the requested thread ids BEFORE computing
+  the position and the top pool — so the chat badge's single-thread read
+  saw a one-thread queue and rendered every below-pool thread as head #1
+  in the top pool (green). Positions and pool membership are queue-wide
+  facts; the full queue drives them now.
+
 ## 0.8.1 — 2026-12-14
 
 - **The chat badge and the picker merged.** A parked thread's composer
