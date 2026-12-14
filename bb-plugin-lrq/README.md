@@ -8,6 +8,11 @@ Depends on the **Outcomes** plugin (the Outcome library it polls; its side
 effects resolve threads through `bb lrq`); the **Personas** plugin is
 optional (a persona binding per LRQ).
 
+A thread's own Outcomes win over the queue's: when a parked thread carries
+attached Outcomes (directly, or through its persona) that share a trigger
+with the LRQ's Outcome, the LRQ's Outcome yields on that thread — its armed
+triggers judge it instead.
+
 ## Install
 
 ```sh
@@ -30,6 +35,7 @@ the live FIFO queue with move-to-top / shift-out per row.
 - Watch the queue: parked threads wear an LRQ chip in the sidebar — with its
   live queue position / top-pool state — and only the top pool runs.
 - Resolve from an Outcome: `bb lrq mark <threadId> --resolution done|failed`.
+- See which threads judge themselves: `bb lrq overrides <lrqId>`.
 
 See `skills/lrq/SKILL.md` for the full operating contract.
 

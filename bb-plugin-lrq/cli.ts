@@ -20,6 +20,8 @@ export interface LrqCliDeps {
   moveIntoTopPool(threadId: string): Promise<{ moved: boolean; index: number | null }>;
   queueStatus(threadId: string): Promise<Record<string, unknown>>;
   queueOf(lrqId: string): Promise<Array<LrqEntry & { threadId: string }>>;
+  /** Top-pool threads whose own attached Outcomes disable the LRQ's Outcome. */
+  outcomeOverrides(lrqId: string): Promise<Array<{ threadId: string; outcomeIds: string[]; sharedTriggerKinds: string[] }>>;
   readMetadata(threadId: string): Promise<Record<string, unknown> | null>;
   writeResolution(threadId: string, row: Record<string, unknown>): Promise<void>;
   raiseFailedEvent(threadId: string, message: string): Promise<void>;
@@ -189,6 +191,36 @@ export function buildLrqCli(deps: LrqCliDeps) {
           );
           void next;
           return { exitCode: 0, stdout: `Next candidate: ${queue[0]?.threadId ?? "(the queue is empty)"}.` };
+        },
+      }),
+
+      overrides: cliCommand({
+        summary: "Threads whose own attached Outcomes disable an LRQ's Outcome",
+        positionals: [{ name: "lrqId", description: "The LRQ's id", required: true }],
+        options: { json: { type: "boolean", description: "Emit machine-readable JSON" } },
+        async run(input) {
+          const lrq = await deps.readLrq(input.positionals.lrqId);
+          if (lrq === null) {
+            throw new PluginCliError(`No LRQ "${input.positionals.lrqId}".`, { code: "not_found" });
+          }
+          const notes = await deps.outcomeOverrides(lrq.id);
+          if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(notes, null, 2) };
+          if (notes.length === 0) {
+            return {
+              exitCode: 0,
+              stdout: lrq.outcomeId === null
+                ? `"${lrq.name}" carries no Outcome.`
+                : `No thread in "${lrq.name}" carries attached Outcomes that disable its Outcome.`,
+            };
+          }
+          const lines = notes.map(
+            (note) =>
+              `  ${note.threadId}: LRQ outcome disabled by its attached outcomes (${note.outcomeIds.join(", ")}) sharing trigger(s) ${note.sharedTriggerKinds.join(", ")}`,
+          );
+          return {
+            exitCode: 0,
+            stdout: [`"${lrq.name}" — ${notes.length} thread(s) judged by their own outcomes:`, ...lines].join("\n"),
+          };
         },
       }),
     },

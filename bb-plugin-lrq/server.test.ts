@@ -27,6 +27,14 @@ function makeHost(threads: FakeThread[] = []) {
   const queued = new Map<string, Array<Record<string, unknown>>>();
   const sent: Array<{ threadId?: string; model?: string; input?: unknown }> = [];
   const outcomeRuns: Array<{ id?: string; threadId?: string; cause?: string }> = [];
+  /** Thread-attached outcome ids (the Outcomes plugin's attachment store). */
+  const attachments = new Map<string, string[]>();
+  /** Outcome id → trigger rules (the Outcomes library's definitions). */
+  const outcomeTriggers = new Map<string, Array<Record<string, unknown>>>([
+    ["oc_1", [{ kind: "modelStopped" }]],
+  ]);
+  /** Persona id → attached outcome ids (the Personas plugin's binding). */
+  const personaOutcomes = new Map<string, string[]>([]);
   /** When armed, the outcomes `execute` RPC blocks until released. */
   let outcomeGateArmed = false;
   let releaseOutcomeGate: (() => void) | null = null;
@@ -108,13 +116,28 @@ function makeHost(threads: FakeThread[] = []) {
           if (pluginId === "outcomes" && method === "runnableOutcomes") {
             return { outcomes: [{ id: "oc_1", name: "Judge", icon: "Target" }] };
           }
+          if (pluginId === "outcomes" && method === "listAttachments") {
+            const threadId = (input as { threadId?: string } | undefined)?.threadId;
+            return {
+              attachments: [...attachments.entries()]
+                .filter(([id]) => threadId === undefined || id === threadId)
+                .map(([threadIdKey, outcomeIds]) => ({ threadId: threadIdKey, outcomeIds })),
+            };
+          }
+          if (pluginId === "outcomes" && method === "listOutcomes") {
+            return {
+              outcomes: [...outcomeTriggers.entries()].map(([id, triggers]) => ({ id, triggers })),
+            };
+          }
           if (pluginId === "outcomes" && method === "execute") {
             outcomeRuns.push((input ?? {}) as { id?: string; threadId?: string; cause?: string });
             if (outcomeGateArmed) await waitForOutcomeGate();
             return { run: { id: "run_1", status: "success", slotLabel: "done" } };
           }
           if (pluginId === "personas" && method === "listPersonas") {
-            return { personas: [{ id: "per_1", name: "Worker", emoji: "🤖" }] };
+            return {
+              personas: [{ id: "per_1", name: "Worker", emoji: "🤖", outcomeIds: personaOutcomes.get("per_1") ?? [] }],
+            };
           }
           throw new Error(`plugin_not_found: ${pluginId}`);
         },
@@ -128,6 +151,9 @@ function makeHost(threads: FakeThread[] = []) {
     queued,
     sent,
     outcomeRuns,
+    attachments,
+    outcomeTriggers,
+    personaOutcomes,
     setOutcomeGate: (armed: boolean) => {
       outcomeGateArmed = armed;
       if (!armed) {
@@ -561,5 +587,104 @@ describe("the LRQ server", () => {
     await host.harness.behavior.runSchedule("lrq-sweep");
     await host.harness.behavior.runSchedule("lrq-sweep");
     expect(host.sent.filter((send) => send.threadId === "th_a")).toHaveLength(1);
+  });
+
+  // — The per-thread Outcome override: a thread's own attached Outcomes
+  // (direct, or through the persona it runs as) disable the LRQ's assigned
+  // Outcome on that thread whenever they share a trigger rule with it —
+  // the thread's armed triggers judge it instead of the queue's poll. —
+
+  it("the LRQ outcome yields at turn end when a directly attached outcome overlaps", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
+    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
+    host.attachments.set("th_a", ["oc_2"]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(host.outcomeRuns).toHaveLength(0);
+  });
+
+  it("the LRQ outcome still runs when the attached outcome shares no trigger", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
+    host.outcomeTriggers.set("oc_2", [{ kind: "stringMatch", strings: ["ship it"] }]);
+    host.attachments.set("th_a", ["oc_2"]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(
+      host.outcomeRuns.some(
+        (run) => run.threadId === "th_a" && run.cause === "lrq turn-end" && run.id === "oc_1",
+      ),
+    ).toBe(true);
+  });
+
+  it("a persona's attached outcomes also disable the LRQ outcome on overlap", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", personaId: "per_1" });
+    host.outcomeTriggers.set("oc_2", [{ kind: "contextWindow", percent: 90 }]);
+    host.personaOutcomes.set("per_1", ["oc_2"]);
+    host.outcomeTriggers.set("oc_1", [{ kind: "contextWindow", percent: 80 }]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "th_a" }),
+      lastAssistantText: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(host.outcomeRuns).toHaveLength(0);
+  });
+
+  it("the LRQ outcome yields in the interval poll for overridden threads only", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 2 }); // modelStopped
+    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
+    host.attachments.set("th_a", ["oc_2"]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    // The interval poll is due one minute after the LRQ was saved (its
+    // run state starts with lastRunAt = 0 only after the first poll; a
+    // fresh LRQ's state is { lastRunAt: null, running: false }, and the
+    // due check reads lastRunAt ?? 0 — so the poll is due immediately).
+    host.outcomeRuns.length = 0;
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // th_a is overridden (its attached outcome shares modelStopped): the
+    // poll skips it; th_b keeps the LRQ's outcome.
+    expect(host.outcomeRuns.every((run) => run.threadId !== "th_a")).toBe(true);
+    expect(host.outcomeRuns.some((run) => run.threadId === "th_b" && run.id === "oc_1")).toBe(true);
+  });
+
+  it("the sweep records the override notes and the CLI reads them", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" }); // modelStopped
+    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
+    host.attachments.set("th_a", ["oc_2"]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    const list = await rpc(host, "listLrqs", null);
+    expect(list.lrqs[0]?.overrides).toEqual([
+      { threadId: "th_a", outcomeIds: ["oc_2"], sharedTriggerKinds: ["modelStopped"] },
+    ]);
+    const cli = await host.harness.behavior.runCli(["overrides", lrq.id]);
+    expect(cli.exitCode).toBe(0);
+    expect(cli.stdout).toContain("th_a");
+    expect(cli.stdout).toContain("modelStopped");
+  });
+
+  it("the override notes clear when the attachment goes away", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1" });
+    host.outcomeTriggers.set("oc_2", [{ kind: "modelStopped" }]);
+    host.attachments.set("th_a", ["oc_2"]);
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect((await rpc(host, "listLrqs", null)).lrqs[0]?.overrides).toHaveLength(1);
+    host.attachments.delete("th_a");
+    await host.harness.behavior.runSchedule("lrq-sweep");
+    expect((await rpc(host, "listLrqs", null)).lrqs[0]?.overrides).toHaveLength(0);
   });
 });

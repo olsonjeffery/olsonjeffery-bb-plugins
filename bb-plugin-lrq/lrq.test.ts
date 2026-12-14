@@ -7,11 +7,13 @@ import {
   LrqError,
   LRQ_METADATA_KEY,
   LRQ_COLORS,
+  lrqOutcomeYieldsToThreadOutcomes,
   nextToStart,
   normalizeLrq,
   queuePositionOf,
   readableTextOn,
   shouldSuppressStart,
+  triggerRuleSignature,
   NUDGE_SUPPRESS_MS,
   type Lrq,
 } from "./lrq.js";
@@ -214,5 +216,56 @@ describe("readableTextOn", () => {
   it("picks dark text on light colors and light text on dark ones", () => {
     expect(readableTextOn("#ffffff")).toBe("#111827");
     expect(readableTextOn("#111827")).toBe("#f9fafb");
+  });
+});
+
+describe("triggerRuleSignature", () => {
+  it("signatures a rule by kind plus sorted non-kind fields", () => {
+    expect(triggerRuleSignature({ kind: "hung", minutes: 30 })).toBe("hung(minutes=30)");
+    // Field order must not matter: the signature sorts the fields.
+    expect(triggerRuleSignature({ minutes: 30, kind: "hung" })).toBe("hung(minutes=30)");
+  });
+
+  it("returns null for a rule without a usable kind", () => {
+    expect(triggerRuleSignature({ minutes: 30 })).toBeNull();
+    expect(triggerRuleSignature({ kind: "" })).toBeNull();
+  });
+});
+
+describe("lrqOutcomeYieldsToThreadOutcomes", () => {
+  it("yields when any LRQ trigger kind matches any thread trigger kind", () => {
+    expect(
+      lrqOutcomeYieldsToThreadOutcomes({
+        lrqOutcomeTriggers: [{ kind: "modelStopped" }, { kind: "contextWindow", percent: 80 }],
+        threadOutcomeTriggers: [{ kind: "agentQuestion", includeContent: true }],
+      }),
+    ).toBe(false);
+    expect(
+      lrqOutcomeYieldsToThreadOutcomes({
+        lrqOutcomeTriggers: [{ kind: "modelStopped" }, { kind: "contextWindow", percent: 80 }],
+        threadOutcomeTriggers: [{ kind: "afterEveryAnswer" }, { kind: "contextWindow", percent: 90 }],
+      }),
+    ).toBe(true);
+  });
+
+  it("never yields without an LRQ Outcome, thread attachments, or overlap", () => {
+    expect(
+      lrqOutcomeYieldsToThreadOutcomes({
+        lrqOutcomeTriggers: null,
+        threadOutcomeTriggers: [{ kind: "modelStopped" }],
+      }),
+    ).toBe(false);
+    expect(
+      lrqOutcomeYieldsToThreadOutcomes({
+        lrqOutcomeTriggers: [{ kind: "modelStopped" }],
+        threadOutcomeTriggers: [],
+      }),
+    ).toBe(false);
+    expect(
+      lrqOutcomeYieldsToThreadOutcomes({
+        lrqOutcomeTriggers: [{ kind: "hung", minutes: 10 }],
+        threadOutcomeTriggers: [{ kind: "stringMatch", strings: ["done"] }],
+      }),
+    ).toBe(false);
   });
 });

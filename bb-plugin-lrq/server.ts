@@ -10,6 +10,12 @@
 // start nudges against it, resolving each thread keep / done / failed
 // through the `bb lrq` CLI the Outcomes plugin calls as a side effect.
 //
+// A thread's OWN Outcomes take precedence: when a parked thread carries
+// attached Outcomes — attached directly, or through the persona it runs as —
+// and the LRQ's assigned Outcome shares a trigger kind with any of them, the
+// LRQ's Outcome yields on that thread (the thread's own armed triggers judge
+// it instead). See `lrqOutcomeYieldsToThreadOutcomes`.
+//
 // The queue order lives as thread plugin metadata (`lrq` under this plugin's
 // namespace) so the assignment travels with the thread; the scheduler is a
 // one-minute sweep plus the message.dispatch admission hook.
@@ -26,12 +32,14 @@ import {
   LrqError,
   entryFromMetadata,
   LRQ_METADATA_KEY,
+  lrqOutcomeYieldsToThreadOutcomes,
   nextToStart,
   normalizeLrq,
   shouldSuppressStart,
   type Lrq,
   type LrqEntry,
   type LrqInput,
+  type TriggerRuleLike,
 } from "./lrq.js";
 import { buildLrqCli } from "./cli.js";
 
@@ -56,7 +64,33 @@ const outcomesExecuteOutput = z
 const personasListOutput = z
   .object({
     personas: z
-      .array(z.object({ id: z.string(), name: z.string(), emoji: z.string().optional() }).passthrough())
+      .array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          emoji: z.string().optional(),
+          // The Outcomes this persona attaches to every chat it starts; the
+          // per-thread Outcome override reads them through here.
+          outcomeIds: z.array(z.string()).optional(),
+        }).passthrough(),
+      )
+      .default([]),
+  })
+  .passthrough();
+
+/** Loose schemas for the Outcomes reads the per-thread override needs. */
+const outcomesListAttachmentsOutput = z
+  .object({
+    attachments: z
+      .array(z.object({ threadId: z.string(), outcomeIds: z.array(z.string()) }).passthrough())
+      .default([]),
+  })
+  .passthrough();
+
+const outcomesListOutcomesOutput = z
+  .object({
+    outcomes: z
+      .array(z.object({ id: z.string(), triggers: z.array(z.record(z.string(), z.unknown())).optional() }).passthrough())
       .default([]),
   })
   .passthrough();
@@ -531,6 +565,159 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  // ---- The per-thread Outcome override --------------------------------------
+  //
+  // A parked thread may carry its own Outcomes — attached directly, or
+  // through the persona it runs as. Those attachments are the thread-specific
+  // judgment the user armed, so when the LRQ's assigned Outcome shares a
+  // trigger kind with any of them, the LRQ Outcome yields on that thread:
+  // the queue stops polling/running its Outcome there and the thread's own
+  // armed triggers judge it instead. Outcomes carry only trigger RULES, so
+  // the overlap check compares rule kinds (see lrq.ts).
+
+  /**
+   * Per-thread override notes, for the settings card and the CLI: which
+   * threads the LRQ's Outcome yields on, and why (the shared trigger kinds).
+   * Bounded — the sweep refreshes it for every parked thread.
+   */
+  interface OutcomeOverrideNote {
+    threadId: string;
+    /** The thread's attached Outcome ids (direct + persona-carried) that overlap. */
+    outcomeIds: string[];
+    /** The trigger kinds the LRQ Outcome shares with them. */
+    sharedTriggerKinds: string[];
+  }
+  const outcomeOverrides = new Map<string, OutcomeOverrideNote[]>();
+
+  /** One Outcome's trigger rules, read through the Outcomes library. */
+  async function readOutcomeTriggers(outcomeId: string): Promise<TriggerRuleLike[] | null> {
+    try {
+      const read = await callOutcomes("listOutcomes", {}, outcomesListOutcomesOutput);
+      const outcome = read.outcomes.find((candidate) => candidate.id === outcomeId);
+      if (outcome === undefined) return null;
+      const triggers = outcome.triggers;
+      if (triggers === undefined) return [];
+      return triggers.filter(
+        (rule): rule is TriggerRuleLike =>
+          typeof rule === "object" && rule !== null && !Array.isArray(rule),
+      );
+    } catch (cause) {
+      bb.log.debug(
+        `outcome ${outcomeId} triggers unreadable: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      return null;
+    }
+  }
+
+  /** The persona's attached Outcome ids (empty when Personas is absent). */
+  async function personaOutcomeIds(personaId: string): Promise<string[]> {
+    try {
+      const read = await bb.sdk.plugins.callRpc({
+        pluginId: "personas",
+        method: "listPersonas",
+        input: null,
+        outputSchema: personasListOutput,
+      });
+      const persona = read.personas.find((candidate) => candidate.id === personaId);
+      return persona?.outcomeIds ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Whether the LRQ's assigned Outcome yields on one parked thread: the
+   * thread's attached Outcomes (direct, plus its persona's) are gathered,
+   * and any trigger-kind overlap with the LRQ Outcome disables it there.
+   * Unreadable pieces degrade quietly — the LRQ keeps its Outcome.
+   */
+  async function lrqOutcomeYieldsOn(lrq: Lrq, threadId: string): Promise<OutcomeOverrideNote | null> {
+    if (lrq.outcomeId === null) return null;
+    const lrqTriggers = await readOutcomeTriggers(lrq.outcomeId);
+    if (lrqTriggers === null || lrqTriggers.length === 0) return null;
+
+    // The thread's attached Outcomes: direct attachments, plus whatever the
+    // persona it runs as attaches. Deduped, and the LRQ's own Outcome never
+    // counts as "the thread's own".
+    const direct = new Set<string>();
+    try {
+      const read = await callOutcomes("listAttachments", { threadId }, outcomesListAttachmentsOutput);
+      for (const row of read.attachments) {
+        if (row.threadId === threadId) {
+          for (const id of row.outcomeIds) direct.add(id);
+        }
+      }
+    } catch (cause) {
+      bb.log.debug(
+        `attachments for ${threadId} unreadable: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+    let personaId: string | null = null;
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      const candidate = (thread as { personaId?: unknown }).personaId;
+      if (typeof candidate === "string" && candidate !== "") personaId = candidate;
+    } catch {
+      // A vanished thread: only the direct attachments judge the override.
+    }
+    if (personaId === null && lrq.personaId !== null) personaId = lrq.personaId;
+    const attached = new Set(direct);
+    if (personaId !== null) {
+      for (const id of await personaOutcomeIds(personaId)) attached.add(id);
+    }
+    attached.delete(lrq.outcomeId);
+    if (attached.size === 0) return null;
+
+    // Any attached Outcome whose trigger rules overlap the LRQ Outcome's
+    // (by rule kind) disables the LRQ Outcome on this thread.
+    const shared = new Set<string>();
+    const overlapping: string[] = [];
+    for (const outcomeId of attached) {
+      const triggers = await readOutcomeTriggers(outcomeId);
+      if (triggers === null) continue;
+      let overlaps = false;
+      for (const rule of triggers) {
+        if (typeof rule.kind !== "string") continue;
+        if (lrqTriggers.some((lrqRule) => lrqRule.kind === rule.kind)) {
+          overlaps = true;
+          shared.add(rule.kind);
+        }
+      }
+      if (overlaps) overlapping.push(outcomeId);
+    }
+    if (overlapping.length === 0) return null;
+    return { threadId, outcomeIds: overlapping, sharedTriggerKinds: [...shared] };
+  }
+
+  /**
+   * The threads of one LRQ's top pool whose attached Outcomes disable the
+   * LRQ's assigned Outcome. The interval poll reads it to skip those threads;
+   * a read failure degrades to "no overrides" (the LRQ keeps its Outcome).
+   */
+  async function topPoolOutcomeOverrides(
+    lrq: Lrq,
+  ): Promise<Map<string, OutcomeOverrideNote>> {
+    const notes = new Map<string, OutcomeOverrideNote>();
+    if (lrq.outcomeId === null) return notes;
+    const queue = await lrqQueue(lrq.id);
+    for (const entry of queue.filter((candidate) => candidate.position < lrq.topPoolSize)) {
+      const note = await lrqOutcomeYieldsOn(lrq, entry.threadId).catch(() => null);
+      if (note !== null) notes.set(entry.threadId, note);
+    }
+    return notes;
+  }
+
+  /** Refresh the settings/CLI-visible override notes for one LRQ. */
+  async function refreshOutcomeOverrides(lrq: Lrq): Promise<void> {
+    try {
+      const notes = [...(await topPoolOutcomeOverrides(lrq)).values()];
+      if (notes.length === 0) outcomeOverrides.delete(lrq.id);
+      else outcomeOverrides.set(lrq.id, notes);
+    } catch {
+      // A failed refresh leaves the last notes in place; the next sweep retries.
+    }
+  }
+
   // ---- The scheduler: start the top of each queue ---------------------------
 
   // When the LRQ last sent a start nudge to each thread, keyed `${lrqId}:${threadId}`.
@@ -683,6 +870,16 @@ export default async function plugin(bb: BbPluginApi) {
    */
   async function pollOutcomeAtTurnEnd(lrq: Lrq, threadId: string): Promise<void> {
     if (lrq.outcomeId === null) return;
+    // The thread's own Outcomes take precedence: when its attached Outcomes
+    // (direct or persona-carried) share a trigger kind with the LRQ's
+    // Outcome, the LRQ Outcome yields here — the armed triggers judge it.
+    const override = await lrqOutcomeYieldsOn(lrq, threadId).catch(() => null);
+    if (override !== null) {
+      bb.log.info(
+        `lrq "${lrq.name}" outcome yields on ${threadId}: its attached outcomes (${override.outcomeIds.join(", ")}) share trigger(s) ${override.sharedTriggerKinds.join(", ")}`,
+      );
+      return;
+    }
     const state = (await readRunState(lrq.id)) ?? { lastRunAt: null, running: false };
     if (state.running) return;
     const queue = await lrqQueue(lrq.id);
@@ -720,10 +917,22 @@ export default async function plugin(bb: BbPluginApi) {
     if (now < dueAt) return;
     const queue = (await lrqQueue(lrq.id)).filter((entry) => entry.position < lrq.topPoolSize);
     if (queue.length === 0) return;
+    // Skip the threads whose own attached Outcomes disable this LRQ Outcome:
+    // their armed triggers judge them instead of the queue's poll.
+    const overrides = await topPoolOutcomeOverrides(lrq).catch(() => new Map<string, OutcomeOverrideNote>());
+    const pollQueue = queue.filter((entry) => !overrides.has(entry.threadId));
+    for (const entry of queue) {
+      if (!overrides.has(entry.threadId)) continue;
+      const note = overrides.get(entry.threadId);
+      bb.log.debug(
+        `lrq "${lrq.name}" outcome skipped for ${entry.threadId} in the poll: its attached outcomes (${note?.outcomeIds.join(", ") ?? ""}) share trigger(s) ${note?.sharedTriggerKinds.join(", ") ?? ""}`,
+      );
+    }
+    if (pollQueue.length === 0) return;
     state.running = true;
     await writeRunState(lrq.id, state);
     try {
-      for (const entry of queue) {
+      for (const entry of pollQueue) {
         await runOutcomeAgainst(lrq, entry, "lrq top-pool poll");
       }
     } finally {
@@ -751,6 +960,7 @@ export default async function plugin(bb: BbPluginApi) {
       await pollOutcome(lrq).catch((cause) =>
         bb.log.debug(`outcome poll failed for ${lrq.id}: ${String(cause)}`),
       );
+      await refreshOutcomeOverrides(lrq).catch(() => undefined);
     }
     await refreshQueueState();
   }
@@ -1019,7 +1229,7 @@ export default async function plugin(bb: BbPluginApi) {
                 : state.lastRunAt + lrq.outcomeIntervalMinutes * 60_000,
           };
         }
-        summaries.push({ lrq, queued, outcome });
+        summaries.push({ lrq, queued, outcome, overrides: outcomeOverrides.get(lrq.id) ?? [] });
       }
       return { lrqs: summaries };
     },
@@ -1154,6 +1364,7 @@ export default async function plugin(bb: BbPluginApi) {
         return queueStatus(threadId);
       },
       queueOf: lrqQueue,
+      outcomeOverrides: async (lrqId: string) => outcomeOverrides.get(lrqId) ?? [],
       readMetadata: async (threadId) => {
         const metadata = await bb.sdk.threads.getPluginMetadata({ threadId });
         return (metadata as Record<string, unknown> | null) ?? null;

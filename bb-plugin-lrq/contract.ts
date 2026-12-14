@@ -40,6 +40,14 @@ export const queueStatusSchema = z.object({
   resolution: z.string().nullable(),
 });
 
+export const outcomeOverrideNoteSchema = z.object({
+  threadId: z.string(),
+  /** The thread's attached Outcome ids (direct + persona-carried) that overlap. */
+  outcomeIds: z.array(z.string()),
+  /** The trigger kinds the LRQ's Outcome shares with them. */
+  sharedTriggerKinds: z.array(z.string()),
+});
+
 export const lrqSummarySchema = z.object({
   lrq: lrqSchema,
   /** Parked threads (resolved ones excluded), in FIFO order. */
@@ -54,6 +62,8 @@ export const lrqSummarySchema = z.object({
       nextRunAt: z.number().nullable(),
     })
     .nullable(),
+  /** Top-pool threads whose own attached Outcomes disable the LRQ's Outcome. */
+  overrides: z.array(outcomeOverrideNoteSchema).default([]),
 });
 
 export const resourceOptionSchema = z.object({
@@ -193,4 +203,5 @@ export type LrqSummary = z.infer<typeof lrqSummarySchema>;
 export type QueuedThread = z.infer<typeof queuedThreadSchema>;
 export type QueueStatus = z.infer<typeof queueStatusSchema>;
 export type ResourceOption = z.infer<typeof resourceOptionSchema>;
+export type OutcomeOverrideNote = z.infer<typeof outcomeOverrideNoteSchema>;
 export type OutcomeOption = z.infer<typeof outcomeOptionSchema>;

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-13
+
+- **Thread Outcomes take precedence over the LRQ's Outcome.** A parked thread
+  may carry its own Outcomes — attached directly, or through the persona it
+  runs as. The LRQ now examines every outcome a thread carries: when ANY of
+  the LRQ's assigned Outcome's trigger rules shares a trigger kind with any of
+  the thread's attached Outcomes, the LRQ's Outcome is disabled **for that
+  thread** — the queue skips it in the interval poll and at turn end, and the
+  thread's own armed triggers judge it instead. Threads with no overlapping
+  attachments keep the LRQ's Outcome exactly as before. The settings card and
+  a new `bb lrq overrides <lrqId>` report which threads yield and on which
+  shared triggers.
+
 ## 0.3.1 — 2026-12-13
 
 - **The churn guard**: the queue no longer restarts threads over its own

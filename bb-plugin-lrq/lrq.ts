@@ -277,3 +277,54 @@ export function readableTextOn(hex: string): string {
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.55 ? "#111827" : "#f9fafb";
 }
+
+// ---- The per-thread Outcome override ---------------------------------------
+//
+// A thread may carry its own Outcomes — attached directly, or through the
+// persona it runs as — and those attachments are the thread-specific judgment
+// the user armed. When an LRQ's assigned Outcome overlaps with any of them
+// (a trigger rule shared with one of the thread's Outcomes), the LRQ's Outcome
+// yields on that thread: the queue stops polling it there, and the thread's
+// own Outcomes (already armed through the Outcomes plugin's trigger system)
+// judge it instead.
+
+/** One trigger rule as carried across plugins (kind plus loose extras). */
+export interface TriggerRuleLike {
+  kind?: unknown;
+  [key: string]: unknown;
+}
+
+/** A rule-identity signature: every field but the trigger kind, sorted. */
+export function triggerRuleSignature(rule: TriggerRuleLike): string | null {
+  if (typeof rule.kind !== "string" || rule.kind === "") return null;
+  const fields = Object.keys(rule)
+    .filter((key) => key !== "kind")
+    .sort()
+    .map((key) => `${key}=${JSON.stringify(rule[key]) ?? "null"}`);
+  return `${rule.kind}(${fields.join(",")})`;
+}
+
+/**
+ * Whether the LRQ's assigned Outcome must yield on a thread whose attached
+ * Outcomes (direct or persona-carried) are given: when ANY of the LRQ
+ * Outcome's trigger rules matches — by rule kind — ANY trigger rule of any of
+ * the thread's Outcomes, the LRQ Outcome is disabled for that thread in favor
+ * of the thread's own Outcomes.
+ */
+export function lrqOutcomeYieldsToThreadOutcomes(input: {
+  /** The LRQ's assigned Outcome's trigger rules, or null when it has none. */
+  lrqOutcomeTriggers: readonly TriggerRuleLike[] | null;
+  /** The trigger rules of every Outcome attached to the thread (deduped). */
+  threadOutcomeTriggers: readonly TriggerRuleLike[];
+}): boolean {
+  if (input.lrqOutcomeTriggers === null || input.lrqOutcomeTriggers.length === 0) return false;
+  if (input.threadOutcomeTriggers.length === 0) return false;
+  const threadKinds = new Set(
+    input.threadOutcomeTriggers
+      .map((rule) => (typeof rule.kind === "string" ? rule.kind : null))
+      .filter((kind): kind is string => kind !== null),
+  );
+  return input.lrqOutcomeTriggers.some(
+    (rule) => typeof rule.kind === "string" && threadKinds.has(rule.kind),
+  );
+}

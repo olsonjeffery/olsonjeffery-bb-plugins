@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label.js";
 import { NativeSelect } from "@/components/ui/native-select.js";
 import { useLrqQuery, useLrqRpc, rpcErrorMessage } from "@/components/use-lrq.js";
 import { randomId, randomColorFrom } from "@/components/shapes.js";
-import { LRQ_COLORS, readableTextOn, type Lrq } from "@/lrq.js";import type { LrqSummary, ResourceOption, OutcomeOption } from "@/contract.js";
+import { LRQ_COLORS, readableTextOn, type Lrq } from "@/lrq.js";import type { LrqSummary, ResourceOption, OutcomeOption, OutcomeOverrideNote } from "@/contract.js";
 
 interface LrqCardProps {
   summary: LrqSummary | null;
@@ -343,6 +343,7 @@ function LrqCard({
   const [error, setError] = useState<string | null>(null);
   const lrq = summary.lrq;
   const outcome = outcomes.find((option) => option.id === lrq.outcomeId);
+  const overrides: OutcomeOverrideNote[] = summary.overrides ?? [];
   const resource = resources.find(
     (option) => option.providerId === lrq.resource.providerId && option.model === lrq.resource.model,
   );
@@ -452,6 +453,13 @@ function LrqCard({
               : summary.outcome.nextRunAt !== null
                 ? `Outcome next polls ${new Date(summary.outcome.nextRunAt).toLocaleTimeString()}.`
                 : "Outcome armed; it polls on the next sweep."}
+          </p>
+        )}
+        {overrides.length > 0 && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            The LRQ outcome yields on {overrides.length} thread{overrides.length === 1 ? "" : "s"} judged by their own attached outcomes:
+            {overrides.map((note) => ` ${note.threadId} (triggers ${note.sharedTriggerKinds.join(", ")})`).join(",")}
+            .
           </p>
         )}
         {error !== null && <p className="mt-2 text-xs text-destructive">{error}</p>}

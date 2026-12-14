@@ -81,6 +81,18 @@ start nudges for that LRQ, and it re-asks right after the run ends: a
 `keep` verdict whose thread went idle gets its nudge back, while
 done/failed/shifted threads stay quiet.
 
+### Thread Outcomes take precedence
+
+A thread may carry its own Outcomes — attached directly, or through the
+persona it runs as. The plugin examines every outcome a thread carries
+against the LRQ's assigned Outcome: when ANY of the LRQ Outcome's trigger
+rules shares a trigger kind with ANY of the thread's attached Outcomes, the
+LRQ's Outcome is **disabled for that thread** — the queue skips it in the
+interval poll and at turn end, and the thread's own armed triggers (the
+Outcomes plugin's trigger system) judge it instead. Threads whose attached
+Outcomes share no trigger keep the LRQ's Outcome as before. Read the current
+overrides with `bb lrq overrides <lrqId>` or the settings card.
+
 The Outcome's own configuration decides
 the resolution per thread; wire it with side effects that call:
 
@@ -105,6 +117,7 @@ bb lrq shift <threadId>                              # out of the LRQ
 bb lrq mark <threadId> --resolution keep|done|failed [--message …]
 bb lrq status <threadId> [--json]                    # live queue position
 bb lrq next <lrqId>                                  # the next candidate
+bb lrq overrides <lrqId> [--json]                   # threads whose own attached Outcomes disable the LRQ's Outcome
 ```
 
 ## Surfaces
