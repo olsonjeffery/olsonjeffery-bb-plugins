@@ -535,16 +535,76 @@ describe("the LRQ server", () => {
     expect(host.attachments.get("th_a")).toEqual(["oc_2"]);
   });
 
-  it("saving a different Outcome reconciles every parked thread's attachment", async () => {
+  it("saving a different Outcome re-arms the pool only", async () => {
     const lrq = await saveLrq(host, { outcomeId: "oc_1" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
     await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
     await settle();
+    // The top pool is 1: only the head (th_a) carries the Outcome; the
+    // queued th_b carries none.
     expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_b")).toBe(false);
     await rpc(host, "saveLrq", { lrq: { ...lrq, outcomeId: "oc_2" } });
     await settle();
     expect(host.attachments.get("th_a")).toEqual(["oc_2"]);
-    expect(host.attachments.get("th_b")).toEqual(["oc_2"]);
+    expect(host.attachments.has("th_b")).toBe(false);
+  });
+
+  it("a queued thread below the top pool carries no Outcome", async () => {
+    host.store.set("th_c", { id: "th_c", title: "Gamma", status: "idle", metadata: null });
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 2 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_c" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.get("th_b")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_c")).toBe(false);
+  });
+
+  it("promotion attaches, demotion detaches", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_b")).toBe(false);
+    // th_a shifts out: th_b is promoted into the pool and picks the Outcome up.
+    await rpc(host, "shiftOut", { threadId: "th_a" });
+    await settle();
+    expect(host.attachments.get("th_b")).toEqual(["oc_1"]);
+    // th_a parks back at the head: th_b is demoted (detached), th_a re-arms.
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a", top: true });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_b")).toBe(false);
+  });
+
+  it("moving a parked thread to the head swaps the pool attachment", async () => {
+    host.store.set("th_c", { id: "th_c", title: "Gamma", status: "idle", metadata: null });
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_b")).toBe(false);
+    // th_b (queued) moves to the head: th_a is demoted (detached), th_b arms.
+    await rpc(host, "moveIntoTopPool", { threadId: "th_b" });
+    await settle();
+    expect(host.attachments.get("th_b")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_a")).toBe(false);
+  });
+
+  it("a growing top pool attaches the newly admitted threads", async () => {
+    const lrq = await saveLrq(host, { outcomeId: "oc_1", topPoolSize: 1 });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_a" });
+    await rpc(host, "pushOnto", { lrqId: lrq.id, threadId: "th_b" });
+    await settle();
+    expect(host.attachments.get("th_a")).toEqual(["oc_1"]);
+    expect(host.attachments.has("th_b")).toBe(false);
+    await rpc(host, "saveLrq", { lrq: { ...lrq, topPoolSize: 2 } });
+    await settle();
+    expect(host.attachments.get("th_b")).toEqual(["oc_1"]);
   });
 
   it("deleting the LRQ detaches its Outcome from the unparked threads", async () => {

@@ -8,10 +8,10 @@ stays parked but holds no top-pool slot, is inert (no Outcome evaluates it
 until the user acts), and the user's next message returns it to the back of
 the queue.
 
-Depends on the **Outcomes** plugin (the LRQ attaches its Outcome to every
-parked thread, so the Outcome's own triggers judge it; its side effects
-resolve threads through `bb lrq`); the **Personas** plugin is optional (a
-persona binding per LRQ).
+Depends on the **Outcomes** plugin (the LRQ attaches its Outcome to the
+threads in its top pool — strictly; queued threads carry none — so the
+Outcome's own triggers judge them; its side effects resolve threads through
+`bb lrq`); the **Personas** plugin is optional (a persona binding per LRQ).
 
 ## Install
 

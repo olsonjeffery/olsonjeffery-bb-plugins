@@ -152,24 +152,16 @@ export default async function plugin(bb: BbPluginApi) {
   const saveLrq = async (input: LrqInput): Promise<Lrq> => {
     const now = Date.now();
     const existing = input.id !== undefined ? ((await readLrq(input.id)) ?? undefined) : undefined;
-    const previousOutcomeId = existing?.outcomeId ?? null;
     const lrq = normalizeLrq(input, now, existing);
     await jsonKv.set(`${LRQ_KEY}${lrq.id}`, lrq);
     bb.log.info(`saved lrq ${lrq.id} ("${lrq.name}")`);
-    // The Outcome changed: reconcile every parked thread's attachment so the
-    // threads always carry exactly the LRQ's assigned Outcome (the triggers
-    // on the Outcomes themselves do the judging — the LRQ never runs them).
-    // BLOCKED threads stay inert: their attachment was already detached at
-    // block time and does not re-arm until the user unblocks them.
-    if (previousOutcomeId !== lrq.outcomeId) {
-      for (const entry of await listEntries()) {
-        if (entry.lrqId !== lrq.id) continue;
-        if (previousOutcomeId !== null) await detachOutcomeFrom(entry.threadId, previousOutcomeId);
-        if (lrq.outcomeId !== null && entry.blocked !== true) {
-          await attachOutcomeTo(entry.threadId, lrq.outcomeId);
-        }
-      }
-    }
+    // The roster changed (Outcome or top-pool size): reconcile the pool
+    // attachments — pool members carry the CURRENT Outcome, everyone else
+    // carries none. BLOCKED threads stay inert either way: they hold no
+    // pool slot, so the reconcile never arms them.
+    await reconcileOutcomeAttachments(lrq).catch((cause) =>
+      bb.log.debug(`attachment reconcile after save failed: ${String(cause)}`),
+    );
     return lrq;
   };
   const deleteLrq = async (id: string): Promise<boolean> => {
@@ -182,17 +174,48 @@ export default async function plugin(bb: BbPluginApi) {
       await writeEntry(entry.threadId, null);
     }
     bb.log.info(`deleted lrq ${id}; its threads were unparked`);
+    poolLedger.delete(id);
+    reconcileSignatures.delete(id);
     announce();
     return true;
   };
 
-  // ---- The Outcome attachment: the LRQ's Outcome rides the parked threads --
+  // ---- The Outcome attachment: the LRQ's Outcome rides the TOP POOL only --
   //
-  // The LRQ never creates its own triggers or run conditions: parking a
-  // thread ATTACHES the LRQ's assigned Outcome to it, so the Outcome's own
-  // trigger rules (turn-end, agent questions, hangs, string matches — the
-  // Outcomes plugin's trigger system) judge it, exactly as they do for every
-  // other use of Outcomes. Its side effects call `bb lrq mark` to resolve.
+  // The LRQ never creates its own triggers or run conditions, and the
+  // top-pool size rule is STRICT: the LRQ's assigned Outcome is attached
+  // only to the threads currently in the effective top pool (the queue's
+  // non-blocked heads). A queued thread below the pool carries NO LRQ
+  // Outcome — nothing evaluates it — and the attachment follows pool
+  // membership: promotion attaches, demotion (a fuller pool, a shift-out,
+  // a block) detaches. The reconciliation diffs against a per-LRQ queue
+  // signature, so idle sweeps issue no RPCs; every mutation path (park,
+  // shift, move, block, unblock, roster save) reconciles immediately, and
+  // the sweep reconciles as a catch-all. Its side effects call `bb lrq
+  // mark` to resolve.
+
+  /** The attachments the ledger believes are live: lrqId → threadId → outcomeId. */
+  const poolLedger = new Map<string, Map<string, string>>();
+  /** The queue signature each LRQ's ledger was last reconciled against. */
+  const reconcileSignatures = new Map<string, string>();
+
+  function attachmentSignature(
+    lrq: Lrq,
+    queue: ReadonlyArray<LrqEntry & { threadId: string }>,
+  ): string {
+    return [
+      lrq.outcomeId ?? "",
+      String(lrq.topPoolSize),
+      ...queue.map(
+        (entry) => `${entry.threadId}:${entry.position}:${entry.blocked === true ? "b" : "q"}`,
+      ),
+    ].join("|");
+  }
+
+  /** Forget one thread's ledger row (it left the queue or was pruned). */
+  function forgetPoolLedger(lrqId: string, threadId: string): void {
+    poolLedger.get(lrqId)?.delete(threadId);
+  }
 
   async function attachOutcomeTo(threadId: string, outcomeId: string): Promise<void> {
     try {
@@ -250,6 +273,47 @@ export default async function plugin(bb: BbPluginApi) {
     return at;
   }
 
+  /**
+   * Reconcile one LRQ's Outcome attachments against its CURRENT effective
+   * top pool: pool members carry the Outcome, everyone else carries none.
+   * Signature-guarded — an unchanged queue (the common sweep case) is a
+   * no-op. The ledger diff drives the RPCs; the non-pool detach also runs
+   * unconditionally with the roster's CURRENT Outcome id, so a restart's
+   * stale attachments (an empty ledger) are cleaned up on the first pass.
+   */
+  async function reconcileOutcomeAttachments(lrq: Lrq): Promise<void> {
+    const queue = await lrqQueue(lrq.id);
+    const signature = attachmentSignature(lrq, queue);
+    if (reconcileSignatures.get(lrq.id) === signature) return;
+    reconcileSignatures.set(lrq.id, signature);
+    const ledger = poolLedger.get(lrq.id) ?? new Map<string, string>();
+    const desired = new Map<string, string>();
+    if (lrq.outcomeId !== null) {
+      const pool = effectiveTopPool(queue, lrq.topPoolSize);
+      for (const threadId of pool) desired.set(threadId, lrq.outcomeId);
+    }
+    for (const [threadId, attachedId] of ledger) {
+      if (desired.get(threadId) === attachedId) continue;
+      await detachOutcomeFrom(threadId, attachedId);
+      ledger.delete(threadId);
+    }
+    for (const entry of queue) {
+      const wanted = desired.get(entry.threadId);
+      if (wanted === undefined) {
+        // Below the pool (or the roster carries no Outcome): it must not
+        // carry the LRQ's Outcome — detach the current id unconditionally,
+        // covering a restart whose ledger started empty.
+        if (lrq.outcomeId !== null) await detachOutcomeFrom(entry.threadId, lrq.outcomeId);
+        ledger.delete(entry.threadId);
+        continue;
+      }
+      if (ledger.get(entry.threadId) === wanted) continue;
+      await attachOutcomeTo(entry.threadId, wanted);
+      ledger.set(entry.threadId, wanted);
+    }
+    poolLedger.set(lrq.id, ledger);
+  }
+
   // ---- Block / unblock: the parked thread set aside for user activity ------
 
   /** Raise the user's attention: unread + the notice badge, like `failed`. */
@@ -285,13 +349,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (entry === null) {
       throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
     }
-    if (entry.blocked !== true) {
-      await haltThread(threadId);
-      const lrq = await readLrq(lrqId);
-      if (lrq !== null && lrq.outcomeId !== null) {
-        await detachOutcomeFrom(threadId, lrq.outcomeId);
-      }
-    }
+    if (entry.blocked !== true) await haltThread(threadId);
     const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
       [key: string]: JsonValue;
     };
@@ -307,6 +365,15 @@ export default async function plugin(bb: BbPluginApi) {
     });
     nudgedAt.delete(nudgeKey(lrqId, threadId));
     nudgeTimes.delete(threadId);
+    // The blocked thread leaves the pool: the reconcile detaches its Outcome
+    // (an inactive thread is inert — nothing evaluates it) and promotes the
+    // next queued thread, which picks the Outcome up as it enters.
+    const blockedLrq = await readLrq(lrqId);
+    if (blockedLrq !== null) {
+      await reconcileOutcomeAttachments(blockedLrq).catch((cause) =>
+        bb.log.debug(`attachment reconcile after block failed: ${String(cause)}`),
+      );
+    }
     bb.log.info(`blocked ${threadId} in lrq ${lrqId}${reason !== "" ? `: ${reason}` : ""}`);
     await raiseAttention(
       threadId,
@@ -346,13 +413,6 @@ export default async function plugin(bb: BbPluginApi) {
         queuedAt: Date.now(),
       } as { [key: string]: JsonValue },
     });
-    // The LRQ's Outcome re-arms with the thread: it was detached on block
-    // (an inactive thread carries no judgment), so unblocking re-attaches
-    // the LRQ's CURRENT assignment — including one the user picked while
-    // the thread was blocked.
-    if (lrq !== null && lrq.outcomeId !== null) {
-      await attachOutcomeTo(threadId, lrq.outcomeId);
-    }
     nudgedAt.delete(nudgeKey(lrqId, threadId));
     nudgeTimes.delete(threadId);
     bb.log.info(`unblocked ${threadId}: re-queued at the back of lrq ${lrqId} (position ${position})`);
@@ -360,6 +420,12 @@ export default async function plugin(bb: BbPluginApi) {
     await refreshQueuedCounts(threadId).catch(() => undefined);
     announce();
     if (lrq !== null) {
+      // The re-queued thread re-enters the pool only if there is room: the
+      // reconcile re-arms the LRQ's CURRENT assignment exactly then — and
+      // never while the thread stays below the pool.
+      await reconcileOutcomeAttachments(lrq).catch((cause) =>
+        bb.log.debug(`attachment reconcile after unblock failed: ${String(cause)}`),
+      );
       void scheduleStart(lrq).catch((cause) =>
         bb.log.debug(`start after unblock failed: ${String(cause)}`),
       );
@@ -575,9 +641,12 @@ export default async function plugin(bb: BbPluginApi) {
       },
     });
     bb.log.info(`parked ${threadId} into lrq "${lrq.name}" at position ${position}${top ? " (top)" : ""}`);
-    // Attach the LRQ's assigned Outcome: its own triggers judge the thread
-    // from here on (the LRQ never runs it on a schedule of its own).
-    if (lrq.outcomeId !== null) await attachOutcomeTo(threadId, lrq.outcomeId);
+    // Strict top-pool rule: only pool members carry the LRQ's Outcome.
+    // Reconcile — the new tail may be below the pool (no Outcome), or the
+    // head park may demote others (detach them).
+    await reconcileOutcomeAttachments(lrq).catch((cause) =>
+      bb.log.debug(`attachment reconcile after park failed: ${String(cause)}`),
+    );
     await refreshParkedCache(threadId).catch(() => undefined);
     await refreshQueuedCounts(threadId).catch(() => undefined);
     void scheduleStart(lrq).catch((cause) =>
@@ -602,6 +671,7 @@ export default async function plugin(bb: BbPluginApi) {
     // with the park. (Outcomes attached by anyone else stay.)
     if (lrq !== null && lrq.outcomeId !== null) {
       await detachOutcomeFrom(threadId, lrq.outcomeId);
+      forgetPoolLedger(lrq.id, threadId);
     }
     bb.log.info(`unparked ${threadId}`);
     parkedCache.delete(threadId);
@@ -611,6 +681,13 @@ export default async function plugin(bb: BbPluginApi) {
       if (key.endsWith(`:${threadId}`)) nudgedAt.delete(key);
     }
     await refreshQueueState();
+    // The vacancy may promote a queued thread into the pool: it picks the
+    // Outcome up as it enters.
+    if (lrq !== null) {
+      await reconcileOutcomeAttachments(lrq).catch((cause) =>
+        bb.log.debug(`attachment reconcile after shift failed: ${String(cause)}`),
+      );
+    }
     return true;
   }
 
@@ -945,11 +1022,15 @@ export default async function plugin(bb: BbPluginApi) {
           await writeEntry(entry.threadId, null).catch(() => undefined);
           nudgedAt.delete(nudgeKey(lrq.id, entry.threadId));
           nudgeTimes.delete(entry.threadId);
+          forgetPoolLedger(lrq.id, entry.threadId);
         }
       }
       await resequence(lrq).catch((cause) => bb.log.debug(`resequence failed: ${String(cause)}`));
       await scheduleStart(lrq).catch((cause) =>
         bb.log.debug(`sweep start failed for ${lrq.id}: ${String(cause)}`),
+      );
+      await reconcileOutcomeAttachments(lrq).catch((cause) =>
+        bb.log.debug(`attachment reconcile failed for ${lrq.id}: ${String(cause)}`),
       );
     }
     await refreshQueueState();

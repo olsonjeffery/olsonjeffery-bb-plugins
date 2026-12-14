@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0 — 2026-12-13
+
+- **The top-pool rule is strict for Outcome attachments too.** The LRQ's
+  assigned Outcome is now attached ONLY to the threads currently in the
+  effective top pool (the queue's non-blocked heads). A queued thread below
+  the pool carries no LRQ Outcome — nothing evaluates it — and the
+  attachment follows pool membership: promotion (a head opening through a
+  shift-out, a block, or a roster top-pool change) attaches the Outcome as
+  the thread enters the pool; demotion (a head park, a move-to-top, a
+  growing queue) detaches it. Reconciliation is signature-guarded (idle
+  sweeps issue no RPCs), runs on every mutation path, and cleans up
+  restart-stale attachments on its first pass. 5 new tests (76 total);
+  typecheck + build green.
+
 ## 0.5.1 — 2026-12-13
 
 - **A blocked thread is inert until the user intervenes.** Blocking now

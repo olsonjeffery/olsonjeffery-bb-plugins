@@ -38,13 +38,17 @@ carries the CRUD-able LRQ list. Each LRQ has:
   the head of the queue);
 - an optional **persona** and an **Outcome** (from the Outcomes library).
 
-## The Outcome rides the thread's own triggers
+## The Outcome rides the top pool's own triggers
 
-The LRQ never runs its Outcome on a schedule of its own. Parking a thread
-**attaches** the LRQ's assigned Outcome to it (the Outcomes plugin's
-attachment store), so the Outcome's own trigger rules — turn end, agent
-questions, hangs, string matches — judge the thread exactly as they do for
-every other use of Outcomes, and its side effects resolve the thread through:
+The LRQ never runs its Outcome on a schedule of its own, and the top-pool
+size rule is strict: the LRQ's assigned Outcome is **attached only to the
+threads currently in the effective top pool** (the queue's non-blocked
+heads). A queued thread below the pool carries no LRQ Outcome at all —
+nothing evaluates it — and the attachment follows pool membership:
+promotion attaches it as a thread enters the pool, demotion detaches it.
+Pool members' Outcome trigger rules — turn end, agent questions, hangs,
+string matches — judge them exactly as they do for every other use of
+Outcomes, and its side effects resolve the thread through:
 
 ```sh
 bb lrq mark <threadId> --resolution keep            # stay in the queue
