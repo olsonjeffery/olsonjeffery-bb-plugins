@@ -144,11 +144,13 @@ bb lrq next <lrqId>                                  # the next candidate
   with a thread (chat + queued-message editor) shows the current LRQ or
   "LRQ"; picking moves the thread between LRQs or parks/unparks it. The New
   Thread orchestrator shows it dimmed (threads are parked once they exist).
-- **Chat badge**: a parked thread's chat wears a live queue-position badge
-  next to the picker — `#N` (its FIFO position), colored green while the
-  thread holds a top-pool slot; blocked and resolved threads carry their
-  state word instead. Never rendered for the New Thread orchestrator
-  (nothing is parked yet); refreshes on the `lrq-changed` channel.
+- **Chat badge**: a parked thread's chat wears its live queue-position badge
+  as the picker's trigger — `#N` (its FIFO position), colored green while
+  the thread holds a top-pool slot; blocked and resolved threads carry
+  their state word instead. Clicking it opens the same picker (shift out,
+  move between LRQs). An unparked thread — and the New Thread orchestrator
+  (nothing is parked yet) — keeps the plain "LRQ" button; refreshes on the
+  `lrq-changed` channel.
 - **Sidebar row badge**: every parked thread wears its LRQ's color chip plus
   its live queue state — "top pool — running" while in the top pool,
   "queued #N" with its queue position below it, or "marked done/failed" once

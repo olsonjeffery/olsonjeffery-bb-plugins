@@ -134,37 +134,80 @@ function LrqComposerAction({
     />
   );
 
+  // The merged badge: a parked thread's trigger IS its queue-position badge
+  // (green while it holds a top-pool slot), and clicking it opens the same
+  // picker (shift out, move between LRQs). An unparked thread — and the New
+  // Thread orchestrator, which never shows a position — keeps the plain
+  // "LRQ" button.
+  const assignment: LrqAssignment | null =
+    threadId !== null && chatAssignment !== undefined && chatAssignment.position !== null
+      ? chatAssignment
+      : null;
+  const parked = assignment !== null;
+  const inPool = assignment?.inTopPool ?? false;
+  const resolved = assignment?.resolution === "done" || assignment?.resolution === "failed";
+  const positionLabel =
+    assignment === null
+      ? null
+      : resolved
+        ? `marked ${assignment.resolution}`
+        : assignment.blocked
+          ? "blocked"
+          : `#${(assignment.position ?? 0) + 1}`;
+
   return (
-    <div data-lrq-picker className="inline-flex items-center gap-1.5">
-      {chatAssignment !== undefined && chatAssignment.position !== null ? (
-        <LrqChatBadge assignment={chatAssignment} />
-      ) : null}
+    <div data-lrq-picker className="inline-flex items-center">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           disabled={busy}
           title={
-            threadId === null
-              ? current !== undefined
-                ? `New threads park into the Linear Resource Queue "${current.name}" after you send`
-                : "Choose the Linear Resource Queue a new thread parks into after you send"
-              : current !== undefined
-                ? `In LRQ: ${current.name}`
-                : "Push this thread into a Linear Resource Queue"
+            parked
+              ? `${lrqBadgeTooltip(assignment!)} — click to move or leave the LRQ`
+              : threadId === null
+                ? current !== undefined
+                  ? `New threads park into the Linear Resource Queue "${current.name}" after you send`
+                  : "Choose the Linear Resource Queue a new thread parks into after you send"
+                : current !== undefined
+                  ? `In LRQ: ${current.name}`
+                  : "Push this thread into a Linear Resource Queue"
           }
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-transparent px-2 text-xs font-medium hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-state-active data-[state=open]:text-foreground"
+          className={
+            parked
+              ? "inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-semibold transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              : "inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-transparent px-2 text-xs font-medium hover:bg-state-hover disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-state-active data-[state=open]:text-foreground"
+          }
+          style={
+            parked && inPool && !resolved
+              ? { backgroundColor: "#10b98126", borderColor: "#10b98155", color: "#059669" }
+              : parked
+                ? { backgroundColor: "transparent", borderColor: "var(--border)", color: "var(--muted-foreground)" }
+                : undefined
+          }
         >
-          {current !== undefined ? (
-            <span
-              className="inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold"
-              style={{ backgroundColor: current.color, color: readableTextOn(current.color) }}
-            >
-              {current.name.slice(0, 1).toUpperCase()}
-            </span>
+          {parked ? (
+            <>
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: assignment!.lrqColor ?? "#6b7280" }}
+              />
+              {assignment!.lrqName ?? assignment!.lrqId} {positionLabel}
+            </>
           ) : (
-            <span className="h-2.5 w-2.5 rounded-full border border-current opacity-60" />
+            <>
+              {current !== undefined ? (
+                <span
+                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold"
+                  style={{ backgroundColor: current.color, color: readableTextOn(current.color) }}
+                >
+                  {current.name.slice(0, 1).toUpperCase()}
+                </span>
+              ) : (
+                <span className="h-2.5 w-2.5 rounded-full border border-current opacity-60" />
+              )}
+              {current !== undefined ? current.name : "LRQ"}
+              {threadId === null && current !== undefined ? " (after send)" : ""}
+            </>
           )}
-          {current !== undefined ? current.name : "LRQ"}
-          {threadId === null && current !== undefined ? " (after send)" : ""}
         </PopoverTrigger>
         <PopoverContent side="top" align="start" sideOffset={6} className="w-64 p-2">
           <p className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -174,37 +217,6 @@ function LrqComposerAction({
         </PopoverContent>
       </Popover>
     </div>
-  );
-}
-
-/**
- * The chat badge: the parked thread's queue position, colored green while it
- * holds a top-pool slot (emerald, like the sidebar row badge's top-pool
- * state); blocked and resolved threads carry their state word instead of a
- * bare position. Never rendered for the New Thread orchestrator.
- */
-function LrqChatBadge({ assignment }: { assignment: LrqAssignment }) {
-  const name = assignment.lrqName ?? assignment.lrqId;
-  const inPool = assignment.inTopPool;
-  const resolved = assignment.resolution === "done" || assignment.resolution === "failed";
-  const label = resolved
-    ? `marked ${assignment.resolution}`
-    : assignment.blocked
-      ? "blocked"
-      : `#${(assignment.position ?? 0) + 1}`;
-  return (
-    <span
-      className="inline-flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold"
-      style={
-        inPool && !resolved
-          ? { backgroundColor: "#10b98126", borderColor: "#10b98155", color: "#059669" }
-          : { backgroundColor: "transparent", borderColor: "var(--border)", color: "var(--muted-foreground)" }
-      }
-      title={lrqBadgeTooltip(assignment)}
-    >
-      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: assignment.lrqColor ?? "#6b7280" }} />
-      {name} {label}
-    </span>
   );
 }
 

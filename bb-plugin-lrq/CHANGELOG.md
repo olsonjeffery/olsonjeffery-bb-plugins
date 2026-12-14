@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1 — 2026-12-14
+
+- **The chat badge and the picker merged.** A parked thread's composer
+  trigger IS its queue-position badge (green while it holds a top-pool
+  slot) — clicking it opens the LRQ picker (shift out, move between LRQs)
+  instead of the badge and button sitting side by side. Unparked threads
+  and the New Thread orchestrator keep the plain "LRQ" button.
+
 ## 0.8.0 — 2026-12-14
 
 - **Inactive threads live at the BACK of the queue.** Blocking a thread
