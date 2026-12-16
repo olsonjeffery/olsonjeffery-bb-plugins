@@ -789,6 +789,38 @@ function SideEffectList({
             <div className="flex items-center gap-2 text-xs">
               <span className="rounded bg-muted px-1.5 py-0.5">{effect.kind}</span>
               <div className="flex-1" />
+              {/* Fire order IS semantics (notice before the dequeue, the
+                  assign* helpers before their spawn), so the row order is
+                  editable: these move one position per click; the autosave
+                  persists the new order like any other field edit. */}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6"
+                disabled={index === 0}
+                aria-label={`Move ${effect.kind} effect up`}
+                onClick={() => {
+                  const next = [...effects];
+                  [next[index - 1], next[index]] = [next[index]!, next[index - 1]!];
+                  onChange(next);
+                }}
+              >
+                ↑
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6"
+                disabled={index === effects.length - 1}
+                aria-label={`Move ${effect.kind} effect down`}
+                onClick={() => {
+                  const next = [...effects];
+                  [next[index + 1], next[index]] = [next[index]!, next[index + 1]!];
+                  onChange(next);
+                }}
+              >
+                ↓
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"

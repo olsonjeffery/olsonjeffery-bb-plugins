@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.7 — 2026-12-16
+
+- **Side effects are re-orderable.** Every side-effect row in the editor
+  (slot lists and userAcceptReject branches alike) carries ↑/↓ buttons that
+  move it one position per click; the autosave persists the new order like
+  any other field edit. Fire order is semantics — the assign* helpers must
+  precede their spawn, a dequeue before the notice — and until now the only
+  way to change it was deleting and re-adding effects in the right order.
+
 ## 0.9.6 — 2026-12-16
 
 - **The first click on another Outcome no longer snaps back.** Clicking a
