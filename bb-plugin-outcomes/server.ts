@@ -275,6 +275,33 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * The pull request associated with the thread's environment (the GitHub
+   * PR Status plugin's read), or null when none is evident — no PR, no
+   * environment, or the plugin absent. Number-or-numeric-string tolerated;
+   * the title prefix only needs to print.
+   */
+  async function threadPullRequestNumber(threadId: string): Promise<number | null> {
+    try {
+      const environmentId = await threadEnvironment(threadId);
+      if (environmentId === null) return null;
+      const read = await bb.sdk.plugins.callRpc<Record<string, unknown>>({
+        pluginId: "bb--github-pr-status",
+        method: "pullRequests",
+        input: { keys: [environmentId] } as never,
+        outputSchema: prListOutput as never,
+      });
+      const entry = read[environmentId];
+      if (!isJsonObject(entry) || !isJsonObject(entry["pullRequest"])) return null;
+      const number = (entry["pullRequest"] as Record<string, unknown>)["number"];
+      if (typeof number === "number" && Number.isFinite(number)) return number;
+      if (typeof number === "string" && /^\d+$/.test(number)) return Number(number);
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Walk the timeline tree, collecting conversation text and tool calls. */
   function walkTimeline(
     rows: readonly unknown[],
@@ -430,7 +457,7 @@ export default async function plugin(bb: BbPluginApi) {
         originPluginId: bb.pluginId,
       });
     },
-    spawn: async (prompt, persona, continuity) => {
+    spawn: async (prompt, persona, continuity, sourceThreadId) => {
       // Placement: the running thread's project (the assignSameProject
       // helper staged it), else this plugin's default — the first project.
       let projectId: string | undefined;
@@ -474,11 +501,21 @@ export default async function plugin(bb: BbPluginApi) {
           ],
         });
       }
+      // The title: the source thread's associated pull request, when one is
+      // evident (its environment's PR through the GitHub PR Status plugin),
+      // prefixed as "PR #N: …" so a spawned thread names the work item it
+      // belongs to; with no PR evident the prompt stands alone. A lookup
+      // failure is a missing PR, never a spawn failure.
+      let title = prompt.slice(0, 60);
+      if (sourceThreadId != null) {
+        const prNumber = await threadPullRequestNumber(sourceThreadId);
+        if (prNumber !== null) title = `PR #${prNumber}: ${title}`;
+      }
       const spawnArgs: Record<string, unknown> = {
         projectId,
         environment,
         ...(input.length > 0 ? { input } : { prompt }),
-        title: `Outcome spawn: ${prompt.slice(0, 60)}`,
+        title,
       };
       const thread = await bb.sdk.threads.spawn(spawnArgs as never);
       // The assignSameLrq park happens after the spawn returns, in the

@@ -108,11 +108,11 @@ describe("normalizeOutcome: spawn-continuity helpers", () => {
 describe("fireSideEffects: spawn continuity", () => {
     function fakeDeps(overrides: Partial<EngineDeps> = {}): {
     deps: EngineDeps;
-    spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity }>;
+    spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity; sourceThreadId?: string | null }>;
     parks: Array<{ lrqId: string; threadId: string; top: boolean }>;
     joins: Array<{ threadId: string; sourceThreadId: string }>;
   } {
-    const spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity }> = [];
+    const spawns: Array<{ prompt: string; persona: { id: string; name: string } | null; continuity?: SpawnContinuity; sourceThreadId?: string | null }> = [];
     const parks: Array<{ lrqId: string; threadId: string; top: boolean }> = [];
     const joins: Array<{ threadId: string; sourceThreadId: string }> = [];
     const deps = {
@@ -132,8 +132,9 @@ describe("fireSideEffects: spawn continuity", () => {
         prompt: string,
         persona: { id: string; name: string } | null,
         continuity?: SpawnContinuity,
+        sourceThreadId?: string | null,
       ) => {
-        spawns.push({ prompt, persona, continuity });
+        spawns.push({ prompt, persona, continuity, sourceThreadId });
         return "thr_new";
       },
       threadProject: async () => "proj_src",
@@ -188,6 +189,8 @@ describe("fireSideEffects: spawn continuity", () => {
     expect(results[4]?.detail).toContain("spawned thread thr_new");
     expect(results[4]?.detail).toContain("same project");
     expect(results[4]?.detail).toContain("same worktree");
+    // The title's PR-prefix read rides on the source thread's id.
+    expect(spawns[0]?.sourceThreadId).toBe("thr_src");
   });
 
   it("parks the spawned thread onto the running thread's LRQ after the spawn", async () => {

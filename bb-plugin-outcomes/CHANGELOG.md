@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.11 — 2026-12-16
+
+- **Spawned thread titles name the work item.** The generic "Outcome
+  spawn: …" prefix is gone. When the thread the run fired against has an
+  associated pull request (its environment's PR through the GitHub PR
+  Status plugin), the title becomes "PR #N: …"; with no PR evident — no
+  PR, no environment, plugin absent, lookup failed — the prompt stands
+  alone. The engine passes the running thread's id to the spawn
+  implementation for the lookup; a failed read never fails the spawn.
+
 ## 0.9.10 — 2026-12-16
 
 - **A spawned thread never jumps the LRQ queue.** The assignSameLrq helper

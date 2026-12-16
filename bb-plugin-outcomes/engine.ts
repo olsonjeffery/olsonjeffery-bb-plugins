@@ -130,11 +130,14 @@ export interface EngineDeps {
    * slot's assign* side effects resolved (see fireSpawnThread): project and
    * environment placement beyond the default, and the LRQ the spawned thread
    * parks onto (applied by the server after the spawn returns).
+   * `sourceThreadId` is the running thread the spawn effect fired against
+   * (null in a standalone run) — the title's pull-request prefix reads it.
    */
   spawn: (
     prompt: string,
     persona: { id: string; name: string } | null,
     continuity?: SpawnContinuity,
+    sourceThreadId?: string | null,
   ) => Promise<string | null>;
   /**
    * The running thread's project id, for the assignSameProject helper.
@@ -641,7 +644,7 @@ async function fireSideEffect(
         throw new Error(`persona ${effect.personaId} not found (is the Personas plugin installed?)`);
       }
       const continuity = spawnOptions?.continuity;
-      const threadId = await deps.spawn(effect.prompt, persona, continuity);
+      const threadId = await deps.spawn(effect.prompt, persona, continuity, context.threadId);
       if (threadId === null) throw new Error("the thread spawn failed");
       // The assignSameLrq helper: park the freshly spawned thread onto the
       // running thread's LRQ. A park failure is recorded, not swallowed.
