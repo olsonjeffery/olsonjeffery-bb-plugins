@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2 — 2026-12-15
+
+- The `activeRuns` gate call passed `{}` where the Outcomes contract
+  declares `input: null` — every start-gate read failed with "rpc input
+  validation failed (Invalid input: expected null, received object)"
+  (debug-logged, gate open, so the backstops still bounded churn, but the
+  in-flight suppression was dead on arrival). It now passes null.
+
 ## 0.9.1 — 2026-12-15
 
 - **The progress backstop: a queue cannot nudge forever.** The final

@@ -291,7 +291,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (inFlightMemo.ids === null || Date.now() - inFlightMemo.read >= IN_FLIGHT_MEMO_MS) {
         const read = await callOutcomes(
           "activeRuns",
-          {},
+          null,
           z.object({ threadIds: z.array(z.string()) }).passthrough(),
         );
         inFlightMemo.ids = new Set(read.threadIds);
