@@ -50,9 +50,11 @@ bb outcomes status [--json]               # trigger-system state (settings)
   `recentToolCalls` (count), `lastAnswer`, `poolEntry` (text blob),
   `docsDocument` (vaultId + path), `sourceChanges` (git diff vs optional
   `mergeBaseBranch`), `github` (branch/head/PR metadata via the bb--git and
-  GitHub PR Status RPCs). Each routes to a DMQL template **gap** (`{"type":"gap",
-  "gapName":"…"}`) or the question's **STATE** block (`{"type":"state"}`).
-  Unknown gap names fall back to STATE with a warning in the run record.
+  GitHub PR Status RPCs). The editor routes every pre-action to the question's
+  **STATE** block; gap routing survives only through raw-JSON/API authoring for
+  entries with template gaps (unknown gap names fall back to STATE with a
+  warning in the run record). Run-record labels are the server's kind
+  defaults; the editor no longer sets them.
 - **Question**: the uniqueName of one DMQL entry (`noul` | `choice` | `score`).
   The constraints' kind must match the entry's kind — the run refuses otherwise.
 - **Trigger rules** (zero or more, OR'd, first-to-match wins, throttled per

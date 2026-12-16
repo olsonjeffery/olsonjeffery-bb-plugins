@@ -61,6 +61,11 @@ function QuestionLibrary({ subPath }: PluginNavPanelProps) {
     }
   };
 
+  const onDeleted = () => {
+    list.reload();
+    goToList();
+  };
+
   let content: ReactNode;
   if (list.error !== null) {
     content = (
@@ -74,6 +79,7 @@ function QuestionLibrary({ subPath }: PluginNavPanelProps) {
         stored={null}
         systemoneEnabled={systemoneEnabled}
         onSaved={onSaved}
+        onDeleted={onDeleted}
         onBack={goToList}
       />
     );
@@ -105,6 +111,7 @@ function QuestionLibrary({ subPath }: PluginNavPanelProps) {
             onSaved(name);
             entryQuery.reload();
           }}
+          onDeleted={onDeleted}
           onBack={goToList}
         />
       );

@@ -79,8 +79,11 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
 
   const patch = (next: Partial<EditorOutcome>) => setDraft((current) => ({ ...current, ...next }));
 
-  /** The wire Outcome shape: the editor-only pre-action fields (id, label,
-   * routing) collapse back into the model's wire shape. dropUndefinedDeep is
+  /** The wire Outcome shape: the editor-only pre-action fields collapse
+   * back into the model's wire shape. Routing is always STATE — the editor
+   * no longer exposes gap routing (the run modal's manual fills cover the
+   * gap-carrying entries), and labels are the server's defaults; raw-JSON
+   * authoring can still route to gaps through the API. dropUndefinedDeep is
    * the JSON-clean backstop: one explicitly-undefined property anywhere in
    * the draft would make the whole saveOutcome RPC payload fail the host's
    * JSON validation ("rpc input … is not a JSON value"). */
@@ -94,11 +97,10 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
       enabled,
       dmqlEntry,
       preActions: preActions.map((action) => {
-        const { id: _id, label, routing, ...rest } = action;
+        const { id: _id, label: _label, routing: _routing, ...rest } = action;
         return {
           ...rest,
-          ...(label === undefined ? {} : { label }),
-          routing: routing.type === "gap" ? { type: "gap", gapName: routing.gapName } : { type: "state" },
+          routing: { type: "state" },
         };
       }),
       triggers,
@@ -303,7 +305,6 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
                 </div>
                 <PreActionFields
                   action={action}
-                  gapNames={selectedEntry?.gapNames ?? []}
                   onChange={(next) =>
                     patch({ preActions: draft.preActions.map((a, i) => (i === index ? next : a)) })
                   }
@@ -413,44 +414,17 @@ function AddPreAction({ onAdd }: { onAdd: (action: EditorPreAction) => void }) {
 
 function PreActionFields({
   action,
-  gapNames,
   onChange,
 }: {
   action: EditorPreAction;
-  gapNames: string[];
   onChange: (next: EditorPreAction) => void;
 }) {
+  // Routing and label are not editor fields: every pre-action routes to the
+  // question's STATE block, and run-record labels are the server's kind
+  // defaults ("Last answer from the model", …). The per-kind fields below
+  // are the only ones the user can meaningfully set.
   return (
     <div className="mt-2 grid grid-cols-2 gap-2">
-      <div>
-        <Label className="mb-1 block text-xs">Label (optional)</Label>
-        <Input
-          className="h-8 text-xs"
-          value={action.label ?? ""}
-          onChange={(event) => onChange({ ...action, label: event.target.value === "" ? undefined : event.target.value })}
-        />
-      </div>
-      <div>
-        <Label className="mb-1 block text-xs">Routing</Label>
-        <NativeSelect
-          className="h-8 text-xs"
-          value={action.routing.type === "gap" ? `gap:${action.routing.gapName}` : "state"}
-          onChange={(event) => {
-            const value = event.target.value;
-            onChange({
-              ...action,
-              routing: value === "state" ? { type: "state" } : { type: "gap", gapName: value.slice(4) },
-            });
-          }}
-        >
-          <option value="state">→ STATE block</option>
-          {gapNames.map((gap) => (
-            <option key={gap} value={`gap:${gap}`}>
-              → gap {gap}
-            </option>
-          ))}
-        </NativeSelect>
-      </div>
       {action.kind === "recentToolCalls" && (
         <div>
           <Label className="mb-1 block text-xs">Count (1–50)</Label>

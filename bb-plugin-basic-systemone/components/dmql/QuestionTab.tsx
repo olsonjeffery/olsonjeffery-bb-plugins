@@ -9,7 +9,7 @@
 // object raw (advanced authoring), and `${name}` tokens typed anywhere are
 // the template gaps the Run tab fills before execution.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -253,13 +253,29 @@ function ChoiceCriteria({
   onChange: (question: JsonObject) => void;
 }) {
   const raw = question["criteria"];
-  const options: Array<{ name: string; description: string }> = isStringMap(raw)
+  const storedOptions: Array<{ name: string; description: string }> = isStringMap(raw)
     ? Object.entries(raw).map(([name, value]) => ({
         name,
         description: typeof value === "string" ? value : "",
       }))
     : [];
-  const emit = (next: Array<{ name: string; description: string }>) => {
+  // The rendered rows live in local state, NOT in the criteria map: criteria
+  // keys must be non-empty, so the old render-from-criteria approach dropped
+  // a freshly appended {name: ""} row before it ever painted — the
+  // "＋ Option" button was inert. Rows encode into criteria on every edit,
+  // skipping empty names; the empty rows live only here until named.
+  const [rows, setRows] = useState(storedOptions);
+  const storedSignature = JSON.stringify(storedOptions);
+  useEffect(() => {
+    // Adopt OUTSIDE changes only (JSON-mode apply, a kind switch, the stored
+    // entry reloading). Edits made here propagate through emitRows, which
+    // keeps the encoded criteria and the stored options in step, so this
+    // only bites when the question changed underneath the rows.
+    setRows(storedOptions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedSignature]);
+  const emitRows = (next: Array<{ name: string; description: string }>) => {
+    setRows(next);
     const criteria: JsonObject = {};
     for (const option of next) {
       const name = option.name.trim();
@@ -271,17 +287,17 @@ function ChoiceCriteria({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <Label>Options ({options.length})</Label>
+        <Label>Options ({rows.length})</Label>
         <Button
           variant="outline"
           size="sm"
           disabled={disabled}
-          onClick={() => emit([...options, { name: "", description: "" }])}
+          onClick={() => emitRows([...rows, { name: "", description: "" }])}
         >
           ＋ Option
         </Button>
       </div>
-      {options.map((option, index) => (
+      {rows.map((option, index) => (
         <div key={index} className="flex items-start gap-2">
           <Input
             value={option.name}
@@ -289,8 +305,8 @@ function ChoiceCriteria({
             placeholder="name"
             className="w-40 shrink-0 font-mono text-xs"
             onChange={(event) =>
-              emit(
-                options.map((item, i) =>
+              emitRows(
+                rows.map((item, i) =>
                   i === index ? { ...item, name: event.target.value } : item,
                 ),
               )
@@ -301,8 +317,8 @@ function ChoiceCriteria({
             disabled={disabled}
             placeholder="description sent with the question (optional)"
             onChange={(event) =>
-              emit(
-                options.map((item, i) =>
+              emitRows(
+                rows.map((item, i) =>
                   i === index ? { ...item, description: event.target.value } : item,
                 ),
               )
@@ -313,7 +329,7 @@ function ChoiceCriteria({
             size="icon"
             disabled={disabled}
             aria-label={`Remove option ${option.name || index + 1}`}
-            onClick={() => emit(options.filter((_, i) => i !== index))}
+            onClick={() => emitRows(rows.filter((_, i) => i !== index))}
           >
             ✕
           </Button>

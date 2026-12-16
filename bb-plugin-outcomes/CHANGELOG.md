@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.4 — 2026-12-16
+
+- **The pre-action editor's Routing dropdown and Label field are gone.**
+  Every pre-action now routes to the question's STATE block — the dropdown's
+  gap options only ever mattered for entries with template gaps, and the
+  run modal's manual fills cover those; the run record's labels are the
+  server's kind defaults. Raw-JSON/API authoring can still route to gaps
+  (the engine's routing is unchanged); the editor just no longer mints it,
+  and a stored outcome's gap routing normalizes to STATE on its next save.
+
 ## 0.9.3 — 2026-12-16
 
 - **Noul confidence is the dominant verdict's strength** (answer routing
