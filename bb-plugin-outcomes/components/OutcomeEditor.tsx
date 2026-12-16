@@ -3,10 +3,11 @@
 // The editor autosaves: every field change debounces (600ms) into a
 // `saveOutcome` call, with the pending tail flushed on unmount and window
 // blur (the Personas plugin's editor pattern). A save that lands advances
-// the baseline; the Save button flushes immediately for anyone who wants
-// the certainty. Validation failures report verbatim.
+// the baseline. Validation failures report verbatim; there is no Save
+// button — the autosave is the only writer, so a manual flush would be a
+// second source of truth for the same row.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { Label } from "@/components/ui/label.js";
@@ -20,7 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog.js";
 import { Textarea } from "@/components/ui/textarea.js";
-import { PRE_ACTION_LABELS, TRIGGER_LABELS, type PreActionKind, type SideEffect } from "@/outcomes.js";
+import { PRE_ACTION_LABELS, TRIGGER_LABELS, type JsonObject, type PreActionKind, type SideEffect } from "@/outcomes.js";
 import { useOutcomesQuery, useOutcomesRpc, type OutcomesRpc } from "@/components/use-outcomes.js";
 import { useAutosave, useAutosaveDebounce, type SaveStatus } from "@/components/use-autosave.js";
 import {
@@ -28,6 +29,7 @@ import {
   constraintsForKind,
   newDraft,
   newPreAction,
+  dropUndefinedDeep,
   newSideEffect,
   newTrigger,
   randomId,
@@ -59,7 +61,6 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   const [draft, setDraft] = useState<EditorOutcome>(
     stored ?? newDraft("", "noul"),
   );
-  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,10 +80,13 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   const patch = (next: Partial<EditorOutcome>) => setDraft((current) => ({ ...current, ...next }));
 
   /** The wire Outcome shape: the editor-only pre-action fields (id, label,
-   * routing) collapse back into the model's wire shape. */
+   * routing) collapse back into the model's wire shape. dropUndefinedDeep is
+   * the JSON-clean backstop: one explicitly-undefined property anywhere in
+   * the draft would make the whole saveOutcome RPC payload fail the host's
+   * JSON validation ("rpc input … is not a JSON value"). */
   function wireOutcome(source: EditorOutcome): Record<string, unknown> {
     const { id, name, description, icon, enabled, dmqlEntry, preActions, triggers, constraints } = source;
-    return {
+    return dropUndefinedDeep({
       id,
       name,
       description,
@@ -99,7 +103,7 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
       }),
       triggers,
       constraints,
-    };
+    });
   }
 
   /** The fields the autosave diff compares — everything the form edits,
@@ -148,21 +152,6 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
     savedRef.current = stored;
   }, [stored]);
 
-  async function save() {
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await rpc.call("saveOutcome", { outcome: wireOutcome(draftRef.current) });
-      savedRef.current = response.outcome as EditorOutcome;
-      autosave.cancel(); // this save already landed; drop any pending debounce
-      onSaved(response.id);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function remove() {
     if (stored === null) return;
     setDeleteOpen(false);
@@ -204,9 +193,6 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
               {deleting ? "Deleting…" : "Delete"}
             </Button>
           )}
-          <Button size="sm" disabled={saving} onClick={() => void save()}>
-            {saving ? "Saving…" : "Save Outcome"}
-          </Button>
         </div>
       </div>
       {error !== null && <p className="px-4 pt-3 text-sm text-destructive">{error}</p>}
@@ -914,7 +900,14 @@ function SideEffectFields({
             value={effect.personaId ?? ""}
             title={personas.length === 0 ? "The Personas plugin is not installed" : "Bind the spawned thread to a persona"}
             onChange={(event) =>
-              onChange({ ...effect, personaId: event.target.value === "" ? undefined : event.target.value })
+              onChange(
+                event.target.value === ""
+                  // Key ABSENT, never `personaId: undefined` — an
+                  // explicitly-undefined property makes the autosave's RPC
+                  // payload fail the host's JSON validation.
+                  ? { kind: effect.kind, prompt: effect.prompt }
+                  : { ...effect, personaId: event.target.value },
+              )
             }
           >
             <option value="">no persona</option>
@@ -1085,21 +1078,94 @@ function SideEffectFields({
         </div>
       );
     case "pluginRpc":
-      return (
-        <div className="flex flex-1 items-center gap-1">
-          <Input
-            className="h-6 w-40 text-xs"
-            value={effect.pluginId}
-            placeholder="plugin id"
-            onChange={(event) => onChange({ ...effect, pluginId: event.target.value })}
-          />
-          <Input
-            className="h-6 w-40 text-xs"
-            value={effect.method}
-            placeholder="rpc method"
-            onChange={(event) => onChange({ ...effect, method: event.target.value })}
-          />
-        </div>
-      );
+      return <PluginRpcFields effect={effect} onChange={onChange} />;
   }
+}
+
+/**
+ * The pluginRpc side effect's fields: plugin id, method, and the JSON
+ * INPUT body — the payload the RPC is called with (e.g. the LRQ resolution:
+ * `{"threadId": "@thread_id", "resolution": "done"}`). The box holds the
+ * text being typed; only a parse that yields a JSON OBJECT propagates into
+ * the draft, so an invalid half-typed body never poisons the autosave (the
+ * row shows the invalid hint and keeps the last valid input until the JSON
+ * parses again). Clearing the box removes the input key entirely.
+ */
+function PluginRpcFields({
+  effect,
+  onChange,
+}: {
+  effect: Extract<SideEffect, { kind: "pluginRpc" }>;
+  onChange: (next: SideEffect) => void;
+}) {
+  const serialized = useMemo(
+    () => (effect.input === undefined ? "" : JSON.stringify(effect.input, null, 2)),
+    [effect.input],
+  );
+  const [text, setText] = useState(serialized);
+  const [invalid, setInvalid] = useState(false);
+  // Adopt outside changes (undo, a stored reload) when the box does not
+  // already show them.
+  useEffect(() => {
+    if (text === serialized) return;
+    let parsedCurrent: unknown;
+    try {
+      parsedCurrent = text.trim() === "" ? undefined : JSON.parse(text);
+    } catch {
+      return; // mid-edit invalid text: leave it alone
+    }
+    if (JSON.stringify(parsedCurrent ?? null) === JSON.stringify(effect.input ?? null)) return;
+    setText(serialized);
+    setInvalid(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serialized]);
+  const update = (next: string): void => {
+    setText(next);
+    if (next.trim() === "") {
+      setInvalid(false);
+      onChange({ kind: effect.kind, pluginId: effect.pluginId, method: effect.method });
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(next);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setInvalid(true);
+        return;
+      }
+      setInvalid(false);
+      onChange({ kind: effect.kind, pluginId: effect.pluginId, method: effect.method, input: parsed as JsonObject });
+    } catch {
+      setInvalid(true);
+    }
+  };
+  return (
+    <div className="flex-1">
+      <div className="flex items-center gap-1">
+        <Input
+          className="h-6 w-40 text-xs"
+          value={effect.pluginId}
+          placeholder="plugin id"
+          onChange={(event) => onChange({ ...effect, pluginId: event.target.value })}
+        />
+        <Input
+          className="h-6 w-40 text-xs"
+          value={effect.method}
+          placeholder="rpc method"
+          onChange={(event) => onChange({ ...effect, method: event.target.value })}
+        />
+      </div>
+      <textarea
+        className="mt-1 h-16 w-full resize-y rounded border border-border/60 bg-transparent p-1.5 font-mono text-xs text-foreground"
+        spellCheck={false}
+        value={text}
+        placeholder={'JSON input, e.g. {"threadId": "@thread_id", "resolution": "done"}'}
+        onChange={(event) => update(event.target.value)}
+      />
+      {invalid && (
+        <p className="text-xs text-destructive">
+          not valid JSON (must be an object) — fix it; until it parses, the last valid input stays
+        </p>
+      )}
+    </div>
+  );
 }

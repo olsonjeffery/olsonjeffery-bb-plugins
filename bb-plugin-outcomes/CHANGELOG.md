@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.2 — 2026-12-15
+
+- **The pluginRpc side effect's JSON input is editable.** The editor
+  rendered only the plugin id and method — the `input` body (e.g. the LRQ
+  resolution `{"threadId": "@thread_id", "resolution": "done"}`) had no
+  field at all, so the side effect could never be completed in the UI. A
+  monospace JSON box now sits under the id/method fields: only a parse
+  that yields a JSON object propagates into the draft, a half-typed body
+  shows a local "not valid JSON" hint and keeps the last valid input until
+  it parses again, and clearing the box removes the input entirely.
+- **The "rpc input … is not a JSON value" refusal fixed at the source.**
+  Minting a pluginRpc side effect wrote an explicit `input: undefined`
+  property into the draft — and the RPC host refuses payloads carrying
+  explicitly-undefined values before the transport ever drops them, so
+  selecting pluginRpc instantly failed every autosave with the cryptic red
+  error. The draft factory no longer mints the key; the persona dropdown's
+  "no persona" path had the same latent bug (`personaId: undefined`) and
+  is fixed the same way; and `wireOutcome` now runs every autosave payload
+  through a deep undefined-stripping backstop so a future editor bug can
+  never make the payload non-JSON again. The test fixture mimics the
+  host's JSON-value walk, so a regression fails the test instead of the
+  user's screen. 1 new test (88 total).
+- **The Save Outcome button removed.** The autosave (debounced save,
+  unmount + window-blur flush) is the only writer; a manual flush was a
+  second source of truth for the same row. The Saving…/Saved ✓ status
+  indicator stays.
+
 ## 0.9.1 — 2026-12-15
 
 - **The auto-run circuit breaker.** The runaway-loop backstop the trigger

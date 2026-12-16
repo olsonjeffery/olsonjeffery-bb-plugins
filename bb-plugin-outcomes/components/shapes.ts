@@ -99,8 +99,33 @@ export function newSideEffect(kind: SideEffect["kind"]): EditorSideEffect {
     case "userAcceptReject":
       return { kind, message: "", acceptEffects: [], rejectEffects: [] };
     case "pluginRpc":
-      return { kind, pluginId: "", method: "", input: undefined };
+      // NO `input: undefined` key: an explicitly-undefined property makes the
+      // whole saveOutcome RPC payload fail the host's JSON-value validation
+      // ("rpc input at $input.outcome…input is not a JSON value") before the
+      // transport ever drops it. Optional keys are simply absent.
+      return { kind, pluginId: "", method: "" };
   }
+}
+
+/**
+ * Strip every explicitly-undefined property, deep. The editor drafts are
+ * hand-built objects, and one `{ ...effect, optionalField: undefined }`
+ * anywhere makes the autosave's RPC payload non-JSON (the host refuses it
+ * with a cryptic "…is not a JSON value" error). wireOutcome runs every
+ * payload through this as the backstop; draft factories simply never mint
+ * undefined keys.
+ */
+export function dropUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(dropUndefinedDeep) as unknown as T;
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (item === undefined) continue;
+      out[key] = dropUndefinedDeep(item);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export type EditorSlot = OutcomeSlot;

@@ -30,6 +30,18 @@ const STORED_OUTCOME = {
   updatedAt: 200,
 };
 
+/** The host's JSON-value walk: an explicitly-undefined property anywhere in
+ * the payload is a refusal, not a silently-dropped key. */
+function assertJsonClean(value: unknown, path: string): void {
+  if (value === undefined) throw new Error(`rpc input at ${path} is not a JSON value (undefined)`);
+  if (value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertJsonClean(item, `${path}[${index}]`));
+    return;
+  }
+  for (const [key, item] of Object.entries(value)) assertJsonClean(item, `${path}.${key}`);
+}
+
 function summaryOf(outcome: typeof STORED_OUTCOME) {
   return {
     id: outcome.id,
@@ -65,6 +77,10 @@ function makeFixtures() {
     },
     saveOutcome: (input: unknown) => {
       const { outcome } = input as { outcome: Record<string, unknown> };
+      // The host refuses RPC payloads carrying explicitly-undefined values
+      // ("rpc input at … is not a JSON value") — mimic that here so a draft
+      // factory regression fails the test, not the user's screen.
+      assertJsonClean(input, "$input");
       const stored = {
         ...(outcome as object),
         createdAt: store.get(outcome.id as string)?.createdAt ?? 0,
@@ -227,6 +243,55 @@ describe("outcomes nav panel", () => {
       expect(
         slot.inspection.rpcCalls.find((call) => call.method === "saveOutcome"),
       ).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    slot.lifecycle.unmount();
+  });
+
+  it("a pluginRpc side effect edits its JSON input and autosaves a JSON-clean payload", async () => {
+    const panel = await loadPanel();
+    const { store, rpc } = makeFixtures();
+    const slot = renderSlot(panel, { subPath: "oc_stored" }, { rpc });
+    await slot.findByDisplayValue("Sentiment gate");
+
+    // Add a pluginRpc side effect to the first slot's list (the adder
+    // selects are titled "add a <slot label> side effect").
+    const adders = slot.getAllByTitle(/^add a /);
+    expect(adders.length).toBeGreaterThanOrEqual(3);
+    fireEvent.change(adders[0]!, { target: { value: "pluginRpc" } });
+
+    // The fields exist — plugin id, method, AND the JSON input body the
+    // earlier build lacked entirely.
+    const pluginId = slot.getByPlaceholderText("plugin id");
+    const method = slot.getByPlaceholderText("rpc method");
+    const body = slot.getByPlaceholderText(/JSON input/);
+    fireEvent.change(pluginId, { target: { value: "lrq" } });
+    fireEvent.change(method, { target: { value: "markThread" } });
+
+    // Half-typed JSON shows the local hint and never poisons the autosave:
+    // the payload stays JSON-clean (the fixture's assertJsonClean would
+    // refuse the call otherwise).
+    fireEvent.change(body, { target: { value: '{"threadId": ' } });
+    expect(slot.getByText(/not valid JSON/)).toBeDefined();
+
+    // A valid body lands in the stored blob.
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(body, {
+        target: { value: '{"threadId": "@thread_id", "resolution": "done"}' },
+      });
+      await vi.advanceTimersByTimeAsync(600);
+      const stored = store.get("oc_stored");
+      const effect = (stored?.constraints as { successSlot: { sideEffects: Array<Record<string, unknown>> } })
+        .successSlot.sideEffects[0];
+      expect(effect).toMatchObject({
+        kind: "pluginRpc",
+        pluginId: "lrq",
+        method: "markThread",
+        input: { threadId: "@thread_id", resolution: "done" },
+      });
     } finally {
       vi.useRealTimers();
     }
