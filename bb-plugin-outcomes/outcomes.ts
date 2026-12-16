@@ -284,7 +284,10 @@ function normalizePreAction(raw: unknown, index: number): PreAction & { id: stri
   const label =
     typeof raw["label"] === "string" && raw["label"].trim() !== ""
       ? raw["label"].trim().slice(0, 120)
-      : undefined;
+      // The placeholder: every pre-action carries a concrete label, so the
+      // stored blob never holds an explicitly-undefined key (the RPC host
+      // refuses "…label is not a JSON value") and run records stay legible.
+      : `item_${index}`;
   const base = { label };
   let kind: PreActionKind;
   let action: PreAction;

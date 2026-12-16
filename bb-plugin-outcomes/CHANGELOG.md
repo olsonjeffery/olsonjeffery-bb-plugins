@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.5 — 2026-12-16
+
+- **Every pre-action mints a placeholder label** (`item_0`, `item_1`, …)
+  when none is set. The 0.9.4 label-field removal exposed a latent server
+  bug: `normalizePreAction` built its blob with an explicitly-undefined
+  `label` key when the field was absent, and the RPC host refuses result
+  payloads carrying undefined values — saving an Outcome whose pre-action
+  had no label failed with "rpc result at
+  $result.outcome.preActions[0].label is not a JSON value". The placeholder
+  keeps the stored blob JSON-clean and the run records legible; explicit
+  labels (existing stored outcomes) pass through untouched.
+
 ## 0.9.4 — 2026-12-16
 
 - **The pre-action editor's Routing dropdown and Label field are gone.**
