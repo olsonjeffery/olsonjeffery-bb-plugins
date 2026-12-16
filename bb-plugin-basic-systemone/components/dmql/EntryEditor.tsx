@@ -1,11 +1,13 @@
 // EntryEditor.tsx — one entry's authoring surface: a name header (locked
-// once stored), three tabs (Question builder / State & Instruction / Run),
-// and an autosave with a Delete button. There is no Save button: field
-// changes debounce into a dmqlSet call (the Outcomes editor's pattern),
-// with the pending tail flushed on unmount and window blur, and a
-// Saving…/Saved ✓ indicator in the header. A new entry persists the moment
-// it carries a valid name and a non-empty instruction; the run tab needs
-// the entry stored first (runs execute the library's saved contents).
+// once stored), ONE page (question builder, then state & instruction, then
+// the run panel once the entry is stored), and an autosave with a Delete
+// button. There is no Save button: field changes debounce into a dmqlSet
+// call (the Outcomes editor's pattern), with the pending tail flushed on
+// unmount and window blur, and a Saving…/Saved ✓ indicator in the header.
+// A new entry persists the moment it carries a valid name and a non-empty
+// instruction. The old tab layout clashed with the autosave: the first save
+// swapped the new-entry route (and remounted the editor), which reset the
+// active tab to the first one mid-edit — one page has no tab state to lose.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -60,13 +62,18 @@ function signatureOf(source: Draft): Record<string, unknown> {
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-type Tab = "question" | "state" | "run";
-
-const TABS: Array<{ id: Tab; label: string }> = [
-  { id: "question", label: "Question" },
-  { id: "state", label: "State & Instruction" },
-  { id: "run", label: "Run" },
-];
+function SectionHeading({ children, warning }: { children: string; warning?: boolean }) {
+  return (
+    <div className="flex items-center gap-2 border-b border-border/60 pb-1">
+      <h2 className="text-sm font-semibold">{children}</h2>
+      {warning === true && (
+        <span className="text-xs text-muted-foreground" title="The decision model is not designated — runs refuse">
+          ⚠ decision model unavailable
+        </span>
+      )}
+    </div>
+  );
+}
 
 function SaveStatusIndicator({ status }: { status: SaveStatus }) {
   if (status === "idle" || status === "saved") {
@@ -105,7 +112,6 @@ export function EntryEditor({
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("question");
 
   // The autosave baseline: what the server last confirmed. null until the
   // first save lands, so nothing re-saves until there is a stored view to
@@ -259,32 +265,6 @@ export function EntryEditor({
           </p>
         )}
         {error !== null && <p className="text-xs text-destructive">{error}</p>}
-        <div className="flex gap-1">
-          {TABS.map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              onClick={() => {
-                if (entry.id === "run" && stored === null) {
-                  toast.error(
-                    "The entry saves automatically once it has a name and an instruction — the Run tab opens on the stored entry.",
-                  );
-                  return;
-                }
-                setTab(entry.id);
-              }}
-              aria-current={tab === entry.id ? "page" : undefined}
-              className={`rounded-md px-3 py-1.5 text-sm ${
-                tab === entry.id
-                  ? "bg-accent font-medium"
-                  : "text-muted-foreground hover:bg-accent/60"
-              }`}
-            >
-              {entry.label}
-              {entry.id === "run" && !systemoneEnabled ? " ⚠" : ""}
-            </button>
-          ))}
-        </div>
         {gaps.length > 0 && (
           <p className="text-xs text-muted-foreground">
             {gaps.length} template gap{gaps.length === 1 ? "" : "s"}: {gaps.join(", ")}
@@ -293,8 +273,9 @@ export function EntryEditor({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="mx-auto w-full max-w-3xl">
-          {tab === "question" && (
+        <div className="mx-auto w-full max-w-3xl space-y-6">
+          <section className="space-y-4">
+            <SectionHeading>Question</SectionHeading>
             <QuestionTab
               kind={draft.kind}
               question={draft.question as never}
@@ -303,8 +284,9 @@ export function EntryEditor({
                 setDraft((current) => ({ ...current, kind, question: question as Record<string, unknown> }))
               }
             />
-          )}
-          {tab === "state" && (
+          </section>
+          <section className="space-y-4">
+            <SectionHeading>State & Instruction</SectionHeading>
             <StateTab
               stateSources={draft.stateSources}
               instruction={draft.instruction}
@@ -313,9 +295,17 @@ export function EntryEditor({
                 setDraft((current) => ({ ...current, stateSources, instruction }))
               }
             />
-          )}
-          {tab === "run" && stored !== null && (
-            <RunTab entry={stored} disabled={!systemoneEnabled} />
+          </section>
+          {stored !== null ? (
+            <section className="space-y-4">
+              <SectionHeading warning={!systemoneEnabled}>Run</SectionHeading>
+              <RunTab entry={stored} disabled={!systemoneEnabled} />
+            </section>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              The Run panel appears here once the entry has saved (it executes
+              the library's stored contents).
+            </p>
           )}
         </div>
       </div>

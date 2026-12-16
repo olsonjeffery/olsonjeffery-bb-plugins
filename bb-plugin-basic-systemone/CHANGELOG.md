@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.3 — 2026-12-16
+
+- **The DMQL entry editor is one page.** The old three-tab layout clashed
+  with the autosave: the first save of a new entry swaps its route (and
+  remounts the editor), which reset the active tab to the first one
+  mid-edit. Question, State & Instruction, and the Run panel now stack on
+  one scrollable page with section headings (the Run panel appears once
+  the entry is stored, with a decision-model-unavailable warning in its
+  heading when the designation is missing) — the same single-surface
+  shape as the Outcomes editor.
+
 ## 0.2.2 — 2026-12-16
 
 - **The choice builder's "＋ Option" button works.** The rendered rows came
