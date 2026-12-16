@@ -12,7 +12,8 @@
 //          windowed rate limit or an already-queued retry is in effect)
 // - F2     silent-turn watchdog (an active turn with zero events)
 // - F3     approval-stall alert (a pending interaction nobody answers)
-// - F4     context-pressure nudge (crossing a usage threshold)
+// - F4     context-pressure COMPACT (crossing a usage threshold: run the
+//          /compact operation, then steer the thread to resume)
 // - F5     runaway-loop detector (identical call signatures in a window)
 import type {
   BbPluginApi,
@@ -76,8 +77,8 @@ const ALERT_RE_ARM_MS = 60 * 60_000;
 
 export const DEFAULT_SILENT_TURN_PROMPT =
   "This turn has gone completely silent — no events at all for a while. What are your next steps?";
-export const DEFAULT_CONTEXT_PRESSURE_PROMPT =
-  "Context window nearly full: summarize and compact before your next tool call.";
+export const DEFAULT_CONTEXT_RESUME_PROMPT =
+  "Your context was just compacted. Resume the work you were doing.";
 export const DEFAULT_LOOP_PROMPT =
   "The same call has repeated many times in a row: {signature}. This looks like a runaway loop — stop and take a different approach.";
 
@@ -158,7 +159,7 @@ interface SweepConfig {
   silentTurnPrompt: string;
   approvalStallMs: number;
   contextPressureThresholdPct: number;
-  contextPressurePrompt: string;
+  contextResumePrompt: string;
   loopRepeatCount: number;
   loopWindowMs: number;
   loopPrompt: string;
@@ -287,16 +288,17 @@ export default async function plugin(bb: BbPluginApi) {
       type: "number",
       label: "Context Pressure Threshold (%)",
       description:
-        "Context-window usage crossing this percentage gets one nudge to summarize/compact. Re-arms 15 points below the threshold.",
+        "Context-window usage crossing this percentage compacts the thread (the /compact operation) and steers it to resume. Re-arms 15 points below the threshold.",
       default: DEFAULT_CONTEXT_PRESSURE_THRESHOLD_PCT,
     },
-    contextPressurePrompt: {
+    contextResumePrompt: {
       type: "string",
       experimental_multiline: true,
       experimental_schema: promptSchema(),
-      label: "Context pressure nudge prompt",
-      description: "The message sent to the agent when context pressure crosses the threshold.",
-      default: DEFAULT_CONTEXT_PRESSURE_PROMPT,
+      label: "Context compact resume prompt",
+      description:
+        "The message sent to the agent after the pressure-triggered compaction completes, so the thread resumes its work.",
+      default: DEFAULT_CONTEXT_RESUME_PROMPT,
     },
     loopRepeatCount: {
       type: "number",
@@ -328,7 +330,7 @@ export default async function plugin(bb: BbPluginApi) {
     silentTurnPrompt: DEFAULT_SILENT_TURN_PROMPT,
     approvalStallMs: DEFAULT_APPROVAL_STALL_MINUTES * 60_000,
     contextPressureThresholdPct: DEFAULT_CONTEXT_PRESSURE_THRESHOLD_PCT,
-    contextPressurePrompt: DEFAULT_CONTEXT_PRESSURE_PROMPT,
+    contextResumePrompt: DEFAULT_CONTEXT_RESUME_PROMPT,
     loopRepeatCount: DEFAULT_LOOP_REPEAT_COUNT,
     loopWindowMs: DEFAULT_LOOP_WINDOW_MS,
     loopPrompt: DEFAULT_LOOP_PROMPT,
@@ -360,11 +362,11 @@ export default async function plugin(bb: BbPluginApi) {
     const thresholdPct = validNumber(values["contextPressureThresholdPct"], 0.000001);
     config.contextPressureThresholdPct =
       thresholdPct ?? DEFAULT_CONTEXT_PRESSURE_THRESHOLD_PCT;
-    const contextPressurePrompt = values["contextPressurePrompt"];
-    config.contextPressurePrompt =
-      typeof contextPressurePrompt === "string" && contextPressurePrompt.trim().length > 0
-        ? contextPressurePrompt
-        : DEFAULT_CONTEXT_PRESSURE_PROMPT;
+    const contextResumePrompt = values["contextResumePrompt"];
+    config.contextResumePrompt =
+      typeof contextResumePrompt === "string" && contextResumePrompt.trim().length > 0
+        ? contextResumePrompt
+        : DEFAULT_CONTEXT_RESUME_PROMPT;
 
     const loopRepeatCount = validNumber(values["loopRepeatCount"], 1);
     config.loopRepeatCount = Math.max(1, Math.floor(
@@ -921,8 +923,13 @@ export default async function plugin(bb: BbPluginApi) {
     await writeV2Metadata(monitor.threadId, { approvalAlertAt: now });
   }
 
-  // F4: context-pressure nudge — one steer on crossing the threshold;
-  // (re-)arms after usage falls back below threshold − 15 points.
+  // F4: context-pressure COMPACT — on crossing the threshold the plugin now
+  // ISSUES the compaction itself (threads.compact — the same operation the
+  // composer's /compact command runs) instead of asking the model to
+  // summarize/compact, then steers the thread to resume its work. One shot
+  // on crossing; (re-)arms after usage falls back below threshold − 15
+  // points. A compaction core refuses (a mid-turn state it cannot compact)
+  // falls back to the old ask-to-compact steer so the pressure still lands.
   async function checkContextPressure(monitor: ThreadMonitor, now: number): Promise<void> {
     if (
       monitor.contextPct === null ||
@@ -934,15 +941,42 @@ export default async function plugin(bb: BbPluginApi) {
     monitor.contextAlerted = true;
     const pct = Math.round(monitor.contextPct);
     try {
+      await bb.sdk.threads.compact({ threadId: monitor.threadId });
+      bb.log.info(
+        `thread-cop: compacted ${monitor.threadId} at ${pct}% context pressure`,
+      );
+    } catch (err) {
+      bb.log.warn(
+        `thread-cop: compact refused for ${monitor.threadId} at ${pct}% (${errText(err)}); falling back to the summarize/compact steer`,
+      );
+      try {
+        await deliverSteerWithFallback(
+          monitor.threadId,
+          `Context Pressure Nudge (${pct}%): the context window is nearly full — summarize the work so far and compact before your next tool call.`,
+          `context pressure fallback steer (${pct}%)`,
+        );
+      } catch (steerErr) {
+        monitor.contextAlerted = false;
+        bb.log.warn(
+          `thread-cop: context-pressure fallback steer failed for ${monitor.threadId} (${errText(steerErr)})`,
+        );
+        return;
+      }
+      await writeV2Metadata(monitor.threadId, { contextAlertAt: now });
+      return;
+    }
+    // The compact landed: resume the work. A steer continues a turn still in
+    // flight; the fallback stop+start covers a thread the compaction left idle.
+    try {
       await deliverSteerWithFallback(
         monitor.threadId,
-        `Context Pressure Nudge: ${config.contextPressurePrompt}`,
-        `context pressure nudge (${pct}%)`,
+        `Context Pressure Compact (${pct}%): ${config.contextResumePrompt}`,
+        `context compact resume (${pct}%)`,
       );
     } catch (err) {
       monitor.contextAlerted = false;
       bb.log.warn(
-        `thread-cop: context-pressure nudge failed for ${monitor.threadId} (${errText(err)})`,
+        `thread-cop: context-compact resume failed for ${monitor.threadId} (${errText(err)})`,
       );
       return;
     }

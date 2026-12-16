@@ -203,6 +203,13 @@ function newHost() {
   const metadataUpdates: unknown[] = [];
   const threadMetadata = new Map<string, Record<string, unknown>>();
   const retries: RetryCall[] = [];
+  /** The compaction requests the plugin issued (the F4 behavior). */
+  const compacts: Array<{ threadId: string }> = [];
+  /** Set to make threads.compact refuse (the F4 fallback path). */
+  let compactImpl: (args: { threadId: string }) => Promise<unknown> = async (args) => {
+    compacts.push(args);
+    return { ok: true };
+  };
   const queuedRows = new Map<string, unknown[]>();
   let listRunningResult: Array<{ id: string; hostId: string }> = [];
   let sendImpl: (args: SendCall) => Promise<unknown> = async (args) => {
@@ -257,6 +264,7 @@ function newHost() {
             return out;
           },
         },
+        compact: async (args: { threadId: string }) => compactImpl(args),
         send: async (args: SendCall) => sendImpl(args),
         stop: async (args: unknown) => {
           stops.push(args);
@@ -275,11 +283,15 @@ function newHost() {
     threadMetadata,
     retries,
     queuedRows,
+    compacts,
     setListRunning(value: Array<{ id: string; hostId: string }>) {
       listRunningResult = value;
     },
     setSendImpl(value: (args: SendCall) => Promise<unknown>) {
       sendImpl = value;
+    },
+    setCompactImpl(value: (args: { threadId: string }) => Promise<unknown>) {
+      compactImpl = value;
     },
   };
 }
@@ -367,7 +379,7 @@ describe("bb-plugin-thread-cop", () => {
     const promptKeys = [
       "hungToolNudgePrompt",
       "silentTurnPrompt",
-      "contextPressurePrompt",
+      "contextResumePrompt",
       "loopPrompt",
     ];
     for (const key of promptKeys) {
@@ -582,6 +594,7 @@ describe("bb-plugin-thread-cop", () => {
     expect(d.silentTurnPrompt).toMatchObject({ type: "string" });
     expect(d.approvalStallMinutes).toMatchObject({ type: "number", default: 10 });
     expect(d.contextPressureThresholdPct).toMatchObject({ type: "number", default: 85 });
+    expect(d.contextResumePrompt).toMatchObject({ type: "string" });
     expect(d.loopRepeatCount).toMatchObject({ type: "number", default: 8 });
     expect(d.loopWindowMs).toMatchObject({ type: "number", default: 480000 });
   });
@@ -936,32 +949,61 @@ describe("bb-plugin-thread-cop v2 — approval-stall alert (F3)", () => {
   });
 });
 
-describe("bb-plugin-thread-cop v2 — context-pressure nudge (F4)", () => {
-  it("nudges once on crossing the threshold and re-arms after 15 points of headroom", async () => {
+describe("bb-plugin-thread-cop v2 — context-pressure compact (F4)", () => {
+  it("compacts on crossing the threshold, steers a resume, and re-arms after 15 points of headroom", async () => {
     const host = freshHost();
     await plugin(host.bb);
     host.eventLogs.set("th_1", [contextUsageRow("th_1", 1, 860_000, 1_000_000, T0 - MIN)]);
     await emitThreadCreated(host, "th_1");
 
     await runSweep(host.harness);
+    // The plugin ISSUED the compaction (the /compact operation)…
+    expect(host.compacts).toHaveLength(1);
+    expect(host.compacts[0]).toMatchObject({ threadId: "th_1" });
+    // …and sent the resume steer (not an ask-to-compact prompt).
     expect(host.sends).toHaveLength(1);
-    expect(inputText(host.sends[0])).toContain("Context Pressure Nudge");
+    expect(inputText(host.sends[0])).toContain("Context Pressure Compact");
+    expect(inputText(host.sends[0])).toContain("Resume");
     expect(host.threadMetadata.get("th_1")!["v2"]).toMatchObject({ contextAlertAt: T0 });
 
-    // Still above threshold: no second nudge.
+    // Still above threshold: no second compact.
     host.eventLogs.get("th_1")!.push(contextUsageRow("th_1", 2, 900_000, 1_000_000, T0));
     await advanceFollower();
     await runSweep(host.harness);
+    expect(host.compacts).toHaveLength(1);
     expect(host.sends).toHaveLength(1);
 
     // Usage falls to 68% (below 85 − 15): re-arm.
     host.eventLogs.get("th_1")!.push(contextUsageRow("th_1", 3, 680_000, 1_000_000, T0));
     await advanceFollower();
-    // Crossing again re-nudges.
+    // Crossing again compacts again.
     host.eventLogs.get("th_1")!.push(contextUsageRow("th_1", 4, 890_000, 1_000_000, T0));
     await advanceFollower();
     await runSweep(host.harness);
+    expect(host.compacts).toHaveLength(2);
     expect(host.sends).toHaveLength(2);
+  });
+
+  it("falls back to the summarize/compact steer when the compaction is refused", async () => {
+    const host = freshHost();
+    host.setCompactImpl(async (args) => {
+      host.compacts.push(args);
+      throw new Error("cannot compact an active turn");
+    });
+    await plugin(host.bb);
+    host.eventLogs.set("th_1", [contextUsageRow("th_1", 1, 860_000, 1_000_000, T0 - MIN)]);
+    await emitThreadCreated(host, "th_1");
+
+    await runSweep(host.harness);
+    expect(host.compacts).toHaveLength(1);
+    // The fallback steer asks the model to summarize/compact…
+    expect(host.sends).toHaveLength(1);
+    expect(inputText(host.sends[0])).toContain("Context Pressure Nudge");
+    expect(inputText(host.sends[0])).toContain("summarize");
+    // …and the alert still landed (no immediate re-nudge).
+    expect(host.threadMetadata.get("th_1")!["v2"]).toMatchObject({ contextAlertAt: T0 });
+    await runSweep(host.harness);
+    expect(host.sends).toHaveLength(1);
   });
 });
 
