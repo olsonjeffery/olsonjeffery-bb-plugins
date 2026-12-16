@@ -113,6 +113,22 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: z.string() }).strict(),
     output: z.object({ unblocked: z.boolean() }),
   },
+  /**
+   * Resolve a parked thread: keep (clear the resolution and re-arm), done,
+   * or failed (raises attention). The Outcomes plugin's pluginRpc side
+   * effect resolves threads through this — the same path `bb lrq mark` wraps
+   * — so a resolution never depends on the bb CLI being on PATH.
+   */
+  markThread: {
+    input: z
+      .object({
+        threadId: z.string(),
+        resolution: z.enum(["keep", "done", "failed"]),
+        message: z.string().optional(),
+      })
+      .strict(),
+    output: z.object({ marked: z.boolean() }),
+  },
   /** Re-order one parked thread (the "move into top-pool" tooling). */
   moveIntoTopPool: {
     input: z.object({ threadId: z.string() }).strict(),

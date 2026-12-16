@@ -152,6 +152,49 @@ export function triggerCause(rule: TriggerRule): string {
   }
 }
 
+// ---- The auto-run circuit breaker ------------------------------------------
+
+/** The sliding window the per-(thread, outcome) auto-run cap counts over. */
+export const AUTO_RUN_WINDOW_MS = 15 * 60_000;
+/** How long a capped (thread, outcome) pair stops being auto-evaluated. */
+export const AUTO_RUN_SUSPEND_MS = 30 * 60_000;
+
+export interface AutoRunGateInput {
+  /** The pair's recent auto-run timestamps (epoch ms), oldest first. */
+  history: readonly number[];
+  /** When the pair was suspended, if it currently is (epoch ms). */
+  suspendedAt: number | null;
+  now: number;
+  /** The max auto-runs allowed within the window. */
+  maxRuns: number;
+}
+
+/**
+ * The runaway-loop backstop: an Outcome whose triggers re-fire on the runs
+ * they cause (a steer that starts a turn, a turn-end that fires the Outcome
+ * again) must converge or stop. The gate allows an auto-run only while the
+ * pair is under its window cap and not suspended; the caller records the
+ * run's timestamp when the gate allows it and suspends the pair when the
+ * cap rejects it.
+ */
+export function autoRunGate(input: AutoRunGateInput): { allow: boolean; reason: string } {
+  if (input.suspendedAt !== null && input.now - input.suspendedAt < AUTO_RUN_SUSPEND_MS) {
+    const left = Math.ceil((AUTO_RUN_SUSPEND_MS - (input.now - input.suspendedAt)) / 60_000);
+    return {
+      allow: false,
+      reason: `auto-runs are suspended for ${left} more minute(s) after too many runs in a row`,
+    };
+  }
+  const recent = input.history.filter((at) => input.now - at < AUTO_RUN_WINDOW_MS);
+  if (recent.length >= input.maxRuns) {
+    return {
+      allow: false,
+      reason: `reached the cap of ${input.maxRuns} auto-runs in the last 15 minutes`,
+    };
+  }
+  return { allow: true, reason: "" };
+}
+
 // ---- Cooldown --------------------------------------------------------------
 
 /** The throttle: one evaluation per (thread, outcome) per cooldown window. */

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.1 — 2026-12-15
+
+- **The auto-run circuit breaker.** The runaway-loop backstop the trigger
+  system lacked: an Outcome whose side effects cause the very trigger
+  moments it fires on (a steer that starts a turn whose turn-end fires the
+  Outcome again, a resolution the queue then re-nudges past) spun
+  forever — each cycle burning a decision-model call and injecting a
+  message into the thread, the "context spam" users saw. Three bounds now:
+  (1) ONE Outcome run per thread at a time (auto AND manual runs share the
+  flight guard — a run in flight holds every trigger evaluation for that
+  thread); (2) a sliding-window cap of `maxAutoRunsPerThread` (new setting,
+  default 10) auto-runs per (thread, Outcome) per 15 minutes; (3) a pair
+  that hits the cap is suspended from auto-runs for 30 minutes, the user
+  is noticed ONCE with the reason (unread + needs-attention badge), and
+  the suspension clears when the user opens the thread or runs the
+  Outcome manually — an explicit human decision re-arms the triggers.
+  `bb outcomes status` reports runs in flight and suspended pairs. 5 new
+  tests (87 total).
+- **The trigger cooldown default rose 30s → 60s** — 30s invited the churn
+  the breaker now bounds; 60s covers the common Outcome run length.
+- **`activeRuns` RPC.** Other plugins can read which threadIds have an
+  Outcome run in flight; the LRQ's start gate consumes it so a queue never
+  nudges a thread the decision model is judging.
+- **`modelStopped` semantics documented where they were guessed at.** The
+  rule fires at EVERY turn-end that produced no final answer — a halt, a
+  crash, a stall, a user's stop, another plugin's park halt. It is NOT a
+  mid-turn hang detector (that is `hung`); use it knowing any stopped turn
+  counts, and rely on the cooldown + breaker to keep the unavoidable
+  feedback cycles bounded.
+
 ## 0.9.0 — 2026-12-14
 
 - **`modelStopped` means what it says.** The trigger rule matched EVERY

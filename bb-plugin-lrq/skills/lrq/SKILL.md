@@ -63,6 +63,12 @@ cleared. Saving an LRQ with a different Outcome re-attaches it on every parked
 thread; shifting a thread out (or deleting the LRQ) detaches it. A thread's
 own separately attached Outcomes are never touched by any of this.
 
+Outcomes side effects resolve threads through the **`markThread` RPC** (the
+`pluginRpc` side effect: plugin `lrq`, method `markThread`, input
+`{ "threadId": "@thread_id", "resolution": "…", "message": "…" }`) — no
+bb-CLI-on-PATH dependency; the `bb lrq mark` CLI wraps the same shared
+resolution path and `keep` clears a resolution to re-arm the thread.
+
 ## The queue
 
 - **Pushing a thread in** (the composer's LRQ dropdown, `bb lrq push`, or the
@@ -90,8 +96,16 @@ own separately attached Outcomes are never touched by any of this.
   steer. The queue does not spam that steer: a nudge whose turn has not gone
   active yet is not repeated (three-minute suppression window per thread), a
   nudge never fires within two minutes of the thread's Outcome run against
-  it (the verdict may still be landing), and done/failed-resolved threads
-  are never nudged.
+  it (the verdict may still be landing) or while an Outcome run is IN FLIGHT
+  against it (the Outcomes plugin's `activeRuns` read), and
+  done/failed-resolved threads are never nudged.
+- **The progress backstop**: a start nudge that lands with no answer
+  produced since the previous one is a progressless cycle. After 5
+  consecutive progressless nudges the thread is auto-blocked with the
+  reason raised as attention instead of being nudged again — a queue
+  cannot cycle a thread it cannot finish forever; the user sees the stall
+  and decides (unblock, or shift out and re-park). The count restarts on
+  any real answer, a resolution, an unblock, a shift-out, or a re-park.
 - **Shift out** (the dropdown, `bb lrq shift`) unparks
   the thread, halts it, and restores ordinary dispatch. bb cannot rewrite a
   thread's provider from a plugin; the server log names the provider to
@@ -122,7 +136,9 @@ needs-attention notice):
 - a parked top-pool thread asks the user a question (`interaction.pending`)
   — blocked as "waiting for your input";
 - the queue tried to start the same thread more than 5 times within one
-  minute (thrashing) — blocked with that reason.
+  minute (thrashing) — blocked with that reason;
+- the queue nudged it 5 times in a row without the thread completing work
+  (no answer in between) — the progress backstop above.
 
 Manual paths: `bb lrq block <threadId> [--reason …]`, the `blockThread` RPC,
 or the settings card. A done/failed resolution supersedes (and clears) the

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.9.1 — 2026-12-15
+
+- **The progress backstop: a queue cannot nudge forever.** The final
+  backstop against a queue cycling a thread it cannot finish: a start
+  nudge that lands with no answer produced since the previous one counts
+  as a progressless cycle (nudges are already spaced minutes apart, so
+  this counts restart cycles, not seconds). After
+  MAX_NUDGES_WITHOUT_PROGRESS (5) consecutive progressless nudges the
+  thread is auto-blocked with the reason raised as attention — "the queue
+  nudged it N times without the thread completing work" — instead of
+  nudging again. Whatever the cause (an Outcome whose verdict never
+  resolves, a turn that keeps dying, a model that never finishes), the
+  user now sees the stall and decides; unblocking or shifting out and
+  re-parking re-arms the thread fresh. The count restarts on any real
+  answer (a completed turn), a resolution, an unblock, a shift-out, and a
+  re-park.
+- **The start gate holds off while an Outcome run is IN FLIGHT.** The
+  Outcomes plugin's new `activeRuns` RPC answers which threads have a run
+  in flight (its own one-run-per-thread flight guard); the LRQ's start
+  gate consults it (5s memo) and suppresses the nudge with the reason —
+  previously an in-flight run was invisible (the recent-run gate only
+  sees COMPLETED runs), so a queue could nudge a thread the decision
+  model was judging mid-run. When Outcomes is unavailable the gate stays
+  open; the progress backstop bounds the churn.
+- **`markThread` RPC: resolutions no longer depend on the bb CLI.** The
+  CLI's `mark` and the new RPC share ONE resolution path (`resolveThread`);
+  Outcomes side effects should resolve threads through the `pluginRpc`
+  side effect (plugin `lrq`, method `markThread`, input
+  `{ threadId: "@thread_id", resolution, message }`) instead of a bash
+  `bb lrq mark` call, which silently failed whenever the bb CLI was not on
+  the server process's PATH — a common reason a queue could not remove a
+  thread that had obviously completed. `bb lrq mark` keeps its exact
+  behavior (including `keep` clearing a resolution).
+
 ## 0.9.0 — 2026-12-14
 
 - **Queue discipline: a below-pool thread does not run.** The deferred

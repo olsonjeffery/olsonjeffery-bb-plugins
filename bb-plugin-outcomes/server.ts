@@ -29,6 +29,9 @@ import {
   type SideEffectResult,
 } from "./engine.js";
 import {
+  AUTO_RUN_SUSPEND_MS,
+  AUTO_RUN_WINDOW_MS,
+  autoRunGate,
   outcomeHasRuleFor,
   rulesMatchingKind,
   triggerCause,
@@ -141,7 +144,20 @@ export default async function plugin(bb: BbPluginApi) {
     triggerCooldownMs: {
       type: "number",
       label: "Trigger cooldown (ms)",
-      default: 30_000,
+      // One evaluation per (thread, outcome) per window. The default covers
+      // the common Outcome run length; the auto-run circuit breaker below is
+      // the backstop that bounds what the cooldown alone cannot.
+      default: 60_000,
+    },
+    maxAutoRunsPerThread: {
+      type: "number",
+      label: "Max auto-runs per (thread, Outcome) per 15 minutes",
+      // The runaway-loop backstop: an Outcome whose side effects cause the
+      // very turn-ends its triggers fire on (a steer that starts a turn, a
+      // mark that resolves and re-arms) must not spin forever. When a pair
+      // reaches this many auto-runs inside 15 minutes, its auto-triggers are
+      // suspended for 30 minutes and the user is noticed once.
+      default: 10,
     },
     bashTimeoutMs: {
       type: "number",
@@ -164,7 +180,11 @@ export default async function plugin(bb: BbPluginApi) {
       triggerCooldownMs:
         typeof values.triggerCooldownMs === "number" && values.triggerCooldownMs >= 1000
           ? values.triggerCooldownMs
-          : 30_000,
+          : 60_000,
+      maxAutoRunsPerThread:
+        typeof values.maxAutoRunsPerThread === "number" && values.maxAutoRunsPerThread >= 1
+          ? Math.floor(values.maxAutoRunsPerThread)
+          : 10,
     };
   };
 
@@ -711,13 +731,31 @@ export default async function plugin(bb: BbPluginApi) {
       } catch (cause) {
         spoolsAvailable = !(cause instanceof Error && /plugin_not_(found|running)/.test(cause.message));
       }
+      const names = new Map((await listOutcomes()).map((outcome) => [outcome.id, outcome.name]));
       return {
         systemoneEnabled,
         systemoneDetail,
         outcomeCount: (await listOutcomes()).length,
         autoTriggersEnabled: engine.autoTriggersEnabled,
         spoolsAvailable,
+        autoRunsInFlight: [...inFlightRuns.values()].reduce((sum, count) => sum + count, 0),
+        suspendedAutoRuns: [...autoRunSuspendedAt.entries()].map(([key, suspendedAt]) => {
+          const separator = key.indexOf(":");
+          const threadId = key.slice(0, separator);
+          const outcomeId = key.slice(separator + 1);
+          return {
+            threadId,
+            outcomeId,
+            outcomeName: names.get(outcomeId) ?? outcomeId,
+            suspendedAt,
+          };
+        }),
       };
+    },
+
+    /** The threadIds with an Outcome run in flight (LRQ's start gate reads it). */
+    async activeRuns() {
+      return { threadIds: [...inFlightRuns.keys()] };
     },
 
     async listOutcomes() {
@@ -839,13 +877,18 @@ export default async function plugin(bb: BbPluginApi) {
     async execute(input) {
       const outcome = await readOutcome(input.id);
       if (outcome === null) throw new OutcomeError(`No outcome ${input.id}.`, { code: "not_found" });
-      const record = await executeOutcome(deps, {
-        outcome,
-        threadId: input.threadId ?? null,
-        cause: input.cause ?? "manual run",
-        fills: input.fills,
-        runtimeStateExtra: input.runtimeStateExtra,
-      });
+      // A manual run is an explicit human decision: re-arm a suspended pair
+      // and share the one-run-per-thread flight guard with auto triggers.
+      if (input.threadId !== undefined) clearAutoSuspension(input.threadId, outcome.id);
+      const record = await runWithFlightGuard(input.threadId ?? null, () =>
+        executeOutcome(deps, {
+          outcome,
+          threadId: input.threadId ?? null,
+          cause: input.cause ?? "manual run",
+          fills: input.fills,
+          runtimeStateExtra: input.runtimeStateExtra,
+        }),
+      );
       return { run: runRecordDto(record) };
     },
 
@@ -907,6 +950,66 @@ export default async function plugin(bb: BbPluginApi) {
     selfStoppedAt.set(threadId, Date.now());
   };
 
+  // ---- The auto-run circuit breaker (the runaway-loop backstop) -----------
+  //
+  // An Outcome whose side effects cause the very trigger moments it fires on
+  // (a steer that starts a turn whose turn-end fires the Outcome again, a
+  // mark that resolves a thread the queue then re-nudges) is a feedback loop:
+  // every cycle burns a decision-model call and injects a message into the
+  // thread. The breaker bounds it three ways:
+  //
+  // 1. ONE run per thread at a time (any Outcome, auto or manual): stacked
+  //    runs on one thread double-judge it and interleave their side effects.
+  // 2. A sliding-window cap per (thread, outcome) auto-run count.
+  // 3. A suspension when the cap rejects: the pair stops auto-evaluating for
+  //    AUTO_RUN_SUSPEND_MS, the user is noticed ONCE with the reason, and
+  //    the suspension clears when the user reads the thread or runs the
+  //    Outcome manually (an explicit human decision re-arms the triggers).
+  const autoRunHistory = new Map<string, number[]>();
+  const autoRunSuspendedAt = new Map<string, number>();
+  const autoRunNoticed = new Set<string>();
+  const inFlightRuns = new Map<string, number>();
+  const pairKey = (threadId: string, outcomeId: string) => `${threadId}:${outcomeId}`;
+
+  const recordRunHistory = (threadId: string, outcomeId: string): void => {
+    const now = Date.now();
+    const key = pairKey(threadId, outcomeId);
+    const history = (autoRunHistory.get(key) ?? []).filter((at) => now - at < AUTO_RUN_WINDOW_MS);
+    history.push(now);
+    autoRunHistory.set(key, history);
+    if (autoRunHistory.size > 4_000) {
+      for (const [key, stamps] of autoRunHistory) {
+        if (stamps.every((at) => now - at >= AUTO_RUN_WINDOW_MS)) autoRunHistory.delete(key);
+      }
+    }
+  };
+
+  /** One run in flight per thread: manual and auto runs share the guard. */
+  async function runWithFlightGuard<T>(threadId: string | null, run: () => Promise<T>): Promise<T> {
+    if (threadId !== null) {
+      inFlightRuns.set(threadId, (inFlightRuns.get(threadId) ?? 0) + 1);
+    }
+    try {
+      return await run();
+    } finally {
+      if (threadId !== null) {
+        const left = (inFlightRuns.get(threadId) ?? 1) - 1;
+        if (left <= 0) inFlightRuns.delete(threadId);
+        else inFlightRuns.set(threadId, left);
+      }
+    }
+  }
+
+  /** A manual run (or the user reading the thread) re-arms a suspended pair. */
+  const clearAutoSuspension = (threadId: string, outcomeId?: string): void => {
+    for (const key of [...autoRunSuspendedAt.keys()]) {
+      if (!key.startsWith(`${threadId}:`)) continue;
+      if (outcomeId !== undefined && !key.endsWith(`:${outcomeId}`)) continue;
+      autoRunSuspendedAt.delete(key);
+      autoRunNoticed.delete(key);
+    }
+  };
+
   async function evaluateSnapshot(snapshot: TriggerSnapshot): Promise<void> {
     const engine = await readEngineSettings();
     if (!engine.autoTriggersEnabled) return;
@@ -922,6 +1025,14 @@ export default async function plugin(bb: BbPluginApi) {
         selfStoppedAt.delete(snapshot.threadId);
       }
     }
+    // The flight guard: one Outcome run per thread at a time. A run in
+    // flight is about to act on the thread (steer, stop, resolve) — judging
+    // it again before that lands double-fires side effects and stacks
+    // corpus reads.
+    if ((inFlightRuns.get(snapshot.threadId) ?? 0) > 0) {
+      bb.log.debug(`trigger evaluation held for ${snapshot.threadId}: an Outcome run is already in flight`);
+      return;
+    }
     // The attachment gate: an Outcome's triggers watch only the threads it
     // is attached to (the "Attach Outcome to this Thread" surfaces arm it).
     const attached = new Set(await readAttachments(snapshot.threadId));
@@ -933,6 +1044,46 @@ export default async function plugin(bb: BbPluginApi) {
       const match = rulesMatchingKind(outcome.triggers, snapshot);
       if (match === null) continue;
       if (!activeCooldown.tryFire(snapshot.threadId, outcome.id, Date.now())) continue;
+      const gate = autoRunGate({
+        history: autoRunHistory.get(pairKey(snapshot.threadId, outcome.id)) ?? [],
+        suspendedAt: autoRunSuspendedAt.get(pairKey(snapshot.threadId, outcome.id)) ?? null,
+        now: Date.now(),
+        maxRuns: engine.maxAutoRunsPerThread,
+      });
+      if (!gate.allow) {
+        // First cap rejection suspends the pair and notices the user once;
+        // later rejections during the suspension stay quiet debug lines.
+        if (!autoRunSuspendedAt.has(pairKey(snapshot.threadId, outcome.id))) {
+          autoRunSuspendedAt.set(pairKey(snapshot.threadId, outcome.id), Date.now());
+          bb.log.warn(
+            `auto-run circuit breaker: outcome "${outcome.name}" on ${snapshot.threadId} — ${gate.reason}; suspending auto-runs for 30 minutes (opening the thread or a manual run re-arms them)`,
+          );
+          if (!autoRunNoticed.has(pairKey(snapshot.threadId, outcome.id))) {
+            autoRunNoticed.add(pairKey(snapshot.threadId, outcome.id));
+            void deps
+              .raiseNoticeFlag(
+                snapshot.threadId,
+                `Outcomes suspended auto-runs of "${outcome.name}" on this thread: ${gate.reason}. ` +
+                  `Check the thread and the Outcome's triggers — opening the thread clears the suspension.`,
+                "auto-run-breaker",
+              )
+              .catch((cause) => {
+                bb.log.debug(
+                  `breaker notice failed for ${snapshot.threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+                );
+              });
+          }
+        } else {
+          bb.log.debug(`auto-run held for "${outcome.name}" on ${snapshot.threadId}: ${gate.reason}`);
+        }
+        continue;
+      }
+      // The suspension expired and the gate allows again: drop the stale
+      // suspension (and its notice latch, so a NEW cap breach notifies).
+      if (autoRunSuspendedAt.has(pairKey(snapshot.threadId, outcome.id))) {
+        autoRunSuspendedAt.delete(pairKey(snapshot.threadId, outcome.id));
+        autoRunNoticed.delete(pairKey(snapshot.threadId, outcome.id));
+      }
       bb.log.info(`outcome "${outcome.name}" firing: ${triggerCause(match.rule)} on ${snapshot.threadId}`);
       const extra = [
         `[Outcomes auto-trigger] ${triggerCause(match.rule)}`,
@@ -940,12 +1091,15 @@ export default async function plugin(bb: BbPluginApi) {
       ]
         .filter(Boolean)
         .join("\n");
-      void executeOutcome(deps, {
-        outcome,
-        threadId: snapshot.threadId,
-        cause: triggerCause(match.rule),
-        runtimeStateExtra: extra,
-      }).catch((cause) => {
+      recordRunHistory(snapshot.threadId, outcome.id);
+      void runWithFlightGuard(snapshot.threadId, () =>
+        executeOutcome(deps, {
+          outcome,
+          threadId: snapshot.threadId,
+          cause: triggerCause(match.rule),
+          runtimeStateExtra: extra,
+        }),
+      ).catch((cause) => {
         bb.log.warn(`trigger execution failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       });
     }
@@ -1003,8 +1157,11 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   // The "needs attention" flag clears when the thread is read: the user
-  // opened it (or marked it read), so the row badge goes away.
+  // opened it (or marked it read), so the row badge goes away. Reading the
+  // thread also re-arms any auto-run suspensions on it — the user has seen
+  // the breaker notice and made a conscious visit.
   bb.events.on("experimental_thread.read", ({ thread }) => {
+    clearAutoSuspension(thread.id);
     void bb.sdk.threads
       .getPluginMetadata({ threadId: thread.id })
       .then((metadata) => {
@@ -1112,19 +1269,39 @@ export default async function plugin(bb: BbPluginApi) {
       execute: async (id, threadId, fills) => {
         const outcome = await readOutcome(id);
         if (outcome === null) throw new OutcomeError(`No outcome ${id}.`, { code: "not_found" });
-        const record = await executeOutcome(deps, {
-          outcome,
-          threadId: threadId ?? null,
-          cause: "cli run",
-          fills,
-        });
+        if (threadId !== undefined) clearAutoSuspension(threadId, outcome.id);
+        const record = await runWithFlightGuard(threadId ?? null, () =>
+          executeOutcome(deps, {
+            outcome,
+            threadId: threadId ?? null,
+            cause: "cli run",
+            fills,
+          }),
+        );
         return runRecordDto(record);
       },
       listRuns: async (outcomeId) => (await listRuns(outcomeId)).slice(0, 20).map(runRecordDto),
       attachOutcome,
       detachOutcome,
       listAttachments,
-      settings: readEngineSettings,
+      settings: async () => {
+        const engine = await readEngineSettings();
+        const names = new Map((await listOutcomes()).map((outcome) => [outcome.id, outcome.name]));
+        return {
+          ...engine,
+          autoRunsInFlight: [...inFlightRuns.values()].reduce((sum, count) => sum + count, 0),
+          suspendedAutoRuns: [...autoRunSuspendedAt.entries()].map(([key, suspendedAt]) => {
+            const separator = key.indexOf(":");
+            const outcomeId = key.slice(separator + 1);
+            return {
+              threadId: key.slice(0, separator),
+              outcomeId,
+              outcomeName: names.get(outcomeId) ?? outcomeId,
+              suspendedAt,
+            };
+          }),
+        };
+      },
     }),
   );
 

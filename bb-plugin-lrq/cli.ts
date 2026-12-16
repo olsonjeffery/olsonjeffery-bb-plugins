@@ -24,13 +24,11 @@ export interface LrqCliDeps {
   unblockThread(threadId: string): Promise<LrqEntry | null>;
   queueStatus(threadId: string): Promise<Record<string, unknown>>;
   queueOf(lrqId: string): Promise<Array<LrqEntry & { threadId: string }>>;
-  readMetadata(threadId: string): Promise<Record<string, unknown> | null>;
-  writeResolution(threadId: string, row: Record<string, unknown>): Promise<void>;
-  /** A terminal resolution (done/failed): writes the row AND demotes the
-   * thread to the back of its queue, so its vacated top-pool slot promotes
-   * the next queued thread immediately. */
-  markResolved(threadId: string, resolution: "done" | "failed", message: string): Promise<void>;
-  raiseFailedEvent(threadId: string, message: string): Promise<void>;
+  /** Resolve a parked thread: keep clears the resolution and re-arms; done /
+   * failed demote the thread to the back of its queue (so its vacated
+   * top-pool slot promotes the next queued thread immediately) and failed
+   * raises the user's attention. The `markThread` RPC wraps the same path. */
+  resolveThread(threadId: string, resolution: "keep" | "done" | "failed", message: string): Promise<void>;
 }
 
 export function buildLrqCli(deps: LrqCliDeps) {
@@ -167,37 +165,13 @@ export function buildLrqCli(deps: LrqCliDeps) {
         },
         async run(input) {
           const resolution = input.options.resolution as "keep" | "done" | "failed";
-          if (resolution === "keep") {
-            // Clearing a resolution re-arms the thread: it stays parked but
-            // dispatches again (the admission hook only holds done/failed).
-            const status = await deps.queueStatus(input.positionals.threadId);
-            if (status["lrqId"] === null || status["lrqId"] === undefined) {
-              throw new PluginCliError(`${input.positionals.threadId} is not parked in any LRQ.`, {
-                code: "not_found",
-              });
-            }
-            const metadata = await deps.readMetadata(input.positionals.threadId);
-            const row = { ...((metadata?.["lrq"] as Record<string, unknown> | undefined) ?? {}) };
-            delete row["resolution"];
-            delete row["resolutionMessage"];
-            delete row["resolvedAt"];
-            await deps.writeResolution(input.positionals.threadId, row);
-            return { exitCode: 0, stdout: `${input.positionals.threadId} stays in the queue (resolution cleared).` };
-          }
-          // A terminal resolution supersedes the blocked state and sinks the
-          // thread to the BACK of its queue: its work is over, the pool seat
-          // it held is vacated, and the next queued thread promotes now.
-          await deps.markResolved(
-            input.positionals.threadId,
-            resolution,
-            input.options.message ?? "",
-          );
-          if (resolution === "failed") {
-            await deps.raiseFailedEvent(input.positionals.threadId, input.options.message ?? "");
-          }
+          await deps.resolveThread(input.positionals.threadId, resolution, input.options.message ?? "");
           return {
             exitCode: 0,
-            stdout: `Marked ${input.positionals.threadId} ${resolution}.`,
+            stdout:
+              resolution === "keep"
+                ? `${input.positionals.threadId} stays in the queue (resolution cleared).`
+                : `Marked ${input.positionals.threadId} ${resolution}.`,
           };
         },
       }),

@@ -24,7 +24,15 @@ export interface OutcomesCliDeps {
     fills: Record<string, string> | undefined,
   ): Promise<RunRecordDto>;
   listRuns(outcomeId?: string): Promise<RunRecordDto[]>;
-  settings(): Promise<{ autoTriggersEnabled: boolean; triggerCooldownMs: number; bashTimeoutMs: number; bashRetries: number }>;
+  settings(): Promise<{
+    autoTriggersEnabled: boolean;
+    triggerCooldownMs: number;
+    bashTimeoutMs: number;
+    bashRetries: number;
+    maxAutoRunsPerThread: number;
+    autoRunsInFlight: number;
+    suspendedAutoRuns: Array<{ threadId: string; outcomeId: string; outcomeName: string; suspendedAt: number }>;
+  }>;
 }
 
 function describeTriggers(rules: TriggerRule[]): string {
@@ -246,18 +254,26 @@ export function buildOutcomesCli(deps: OutcomesCliDeps) {
       }),
 
       status: cliCommand({
-        summary: "Show the trigger system's state",
+        summary: "Show the trigger system's state (incl. the auto-run circuit breaker)",
         options: { json: { type: "boolean", description: "Emit machine-readable JSON" } },
         async run(input) {
           const settings = await deps.settings();
           if (input.options.json) {
             return { exitCode: 0, stdout: JSON.stringify(settings, null, 2) };
           }
+          const suspended = settings.suspendedAutoRuns.map(
+            (row) =>
+              `  suspended: "${row.outcomeName}" on ${row.threadId} (since ${new Date(row.suspendedAt).toISOString()})`,
+          );
           return {
             exitCode: 0,
             stdout: [
               `auto-triggers: ${settings.autoTriggersEnabled ? "enabled" : "disabled (manual runs only)"}`,
               `cooldown: ${settings.triggerCooldownMs}ms · bash timeout: ${settings.bashTimeoutMs}ms · bash retries: ${settings.bashRetries}`,
+              `circuit breaker: cap ${settings.maxAutoRunsPerThread} auto-runs per (thread, Outcome) per 15min · ${settings.autoRunsInFlight} run(s) in flight`,
+              ...(suspended.length > 0
+                ? ["suspended pairs:", ...suspended]
+                : ["suspended pairs: none"]),
             ].join("\n"),
           };
         },

@@ -2,6 +2,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_RUN_SUSPEND_MS,
+  AUTO_RUN_WINDOW_MS,
+  autoRunGate,
   matchRule,
   outcomeHasRuleFor,
   rulesMatchingKind,
@@ -104,6 +107,44 @@ describe("outcomeHasRuleFor", () => {
     expect(outcomeHasRuleFor([{ kind: "hung", minutes: 5 }], "tick")).toBe(true);
     expect(outcomeHasRuleFor([{ kind: "agentQuestion", includeContent: false }], "interaction")).toBe(true);
     expect(outcomeHasRuleFor([{ kind: "stringMatch", strings: ["x"] }], "events")).toBe(true);
+  });
+});
+
+describe("autoRunGate", () => {
+  const max = 3;
+  it("allows runs under the window cap", () => {
+    const now = 1_000_000;
+    const gate = autoRunGate({ history: [now - 1000, now - 2000], suspendedAt: null, now, maxRuns: max });
+    expect(gate.allow).toBe(true);
+  });
+  it("rejects at the cap with the cap reason", () => {
+    const now = 1_000_000;
+    const history = [now - 1000, now - 2000, now - 3000];
+    const gate = autoRunGate({ history, suspendedAt: null, now, maxRuns: max });
+    expect(gate.allow).toBe(false);
+    expect(gate.reason).toContain("cap of 3");
+  });
+  it("ages history out of the window", () => {
+    const now = 1_000_000;
+    const history = [now - AUTO_RUN_WINDOW_MS - 1, now - AUTO_RUN_WINDOW_MS - 2, now - AUTO_RUN_WINDOW_MS - 3];
+    expect(autoRunGate({ history, suspendedAt: null, now, maxRuns: max }).allow).toBe(true);
+  });
+  it("rejects while suspended, with the remaining time", () => {
+    const now = 1_000_000;
+    const gate = autoRunGate({
+      history: [],
+      suspendedAt: now - (AUTO_RUN_SUSPEND_MS - 60_000),
+      now,
+      maxRuns: max,
+    });
+    expect(gate.allow).toBe(false);
+    expect(gate.reason).toContain("suspended");
+  });
+  it("re-allows after the suspension expires", () => {
+    const now = 1_000_000;
+    expect(
+      autoRunGate({ history: [], suspendedAt: now - AUTO_RUN_SUSPEND_MS, now, maxRuns: max }).allow,
+    ).toBe(true);
   });
 });
 

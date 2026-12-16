@@ -57,8 +57,13 @@ bb outcomes status [--json]               # trigger-system state (settings)
   The constraints' kind must match the entry's kind — the run refuses otherwise.
 - **Trigger rules** (zero or more, OR'd, first-to-match wins, throttled per
   (thread, outcome) by the cooldown setting): `modelStopped` (a turn-end
-  that ended WITHOUT an answer — a halt, a crash, a stall; the complement
-  of `afterEveryAnswer`), `agentQuestion`
+  that ended WITHOUT an answer — a halt, a crash, a stall, a user's stop,
+  or another plugin's halt such as an LRQ park; the complement of
+  `afterEveryAnswer`. NOT a mid-turn hang detector — a hung turn is `hung`'s
+  job. Any stopped turn counts, so an Outcome that acts on the thread in a
+  way that causes more answerless turn-ends will re-fire: the auto-run
+  circuit breaker below is what keeps those cycles bounded),
+  `agentQuestion`
   (optional content injection), `hung` (minutes), `repetitiveToolCalls`
   (threshold/window, optional content injection), `contextWindow` (percent,
   evaluated at turn end), `afterEveryAnswer`, `stringMatch` (exact
@@ -67,6 +72,15 @@ bb outcomes status [--json]               # trigger-system state (settings)
   A turn-end whose thread this plugin's own side effects stopped within the
   last two minutes is not evaluated at all — the self-stop loop guard
   (judging a thread the plugin just stopped would fire its stop again).
+- **The auto-run circuit breaker** (the runaway-loop backstop): at most ONE
+  Outcome run per thread at a time (manual runs share the guard; a run in
+  flight holds every trigger evaluation for that thread), and a sliding
+  cap of `maxAutoRunsPerThread` (setting, default 10) auto-runs per
+  (thread, Outcome) per 15 minutes. A pair that hits the cap is suspended
+  from auto-runs for 30 minutes, the user is noticed once (unread +
+  needs-attention badge carrying the reason), and the suspension clears
+  when the user opens the thread or runs the Outcome manually.
+  `bb outcomes status` lists runs in flight and suspended pairs.
 - **Answer constraints**: per kind — `noul` has success/failure/below-threshold
   slots; `choice` has one slot per choice plus below-threshold; `score` has one
   ascending point slot per spectrum position plus below-threshold. The answer's
@@ -107,6 +121,15 @@ bb outcomes status [--json]               # trigger-system state (settings)
   not in a spool — records a legible no-op (ok), never an error; the spawn
   proceeds with its default placement. Helpers with no following spawn in the
   slot are recorded as leftovers, not silently dropped.
+- **Resolving an LRQ thread**: when the running thread is parked in a Linear
+  Resource Queue and the Outcome's verdict should resolve it, prefer the
+  `pluginRpc` side effect — plugin `lrq`, method `markThread`, input
+  `{ "threadId": "@thread_id", "resolution": "done" | "failed" | "keep",
+  "message": "…" }` — over a bash `bb lrq mark` call: the RPC never depends
+  on the bb CLI being on PATH, which is the failure mode that leaves a
+  completed thread sitting in its queue forever. `keep` clears a
+  resolution and re-arms the thread; `done`/`failed` demote it to the back
+  of its queue and vacate its top-pool seat immediately.
 
 ## UI
 
@@ -136,8 +159,9 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Auto-triggers** are ON by default (outcomes 0.8.0; they are the Outcome
   system — an attached Outcome whose triggers never evaluate is a silent
   no-op). Disable "Auto-triggers enabled" in the plugin settings for
-  manual runs only; the cooldown, bash timeout, and retry count live there
-  too.
+  manual runs only; the cooldown, bash timeout, retry count, and the
+  auto-run cap (`maxAutoRunsPerThread`, default 10 per (thread, Outcome)
+  per 15 minutes) live there too.
 
 ## Reading runs
 

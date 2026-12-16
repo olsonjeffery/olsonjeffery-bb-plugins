@@ -14,6 +14,7 @@ import {
   queuePositionOf,
   readableTextOn,
   shouldSuppressStart,
+  MAX_NUDGES_WITHOUT_PROGRESS,
   NUDGE_SUPPRESS_MS,
   OUTCOME_RUN_SUPPRESS_MS,
   THRASH_MAX_STARTS,
@@ -313,6 +314,21 @@ describe("shouldSuppressStart", () => {
       now: 1_000 + OUTCOME_RUN_SUPPRESS_MS,
     });
     expect(gate.suppress).toBe(false);
+  });
+
+  it("holds off while an Outcome run is IN FLIGHT against the thread", () => {
+    const gate = shouldSuppressStart({
+      lastOutcomeRunAt: null,
+      lastNudgedAt: null,
+      outcomeRunInFlight: true,
+      now: 1_000,
+    });
+    expect(gate.suppress).toBe(true);
+    expect(gate.reason).toContain("in flight");
+  });
+
+  it("the progress backstop is a small, legible bound", () => {
+    expect(MAX_NUDGES_WITHOUT_PROGRESS).toBe(5);
   });
 });
 

@@ -109,7 +109,28 @@ export const rpcContract = defineRpcContract({
       outcomeCount: z.number().int(),
       autoTriggersEnabled: z.boolean(),
       spoolsAvailable: z.boolean(),
+      // The auto-run circuit breaker's live state: runs in flight (one per
+      // thread max) and the (thread, Outcome) pairs currently suspended for
+      // exceeding the auto-run cap.
+      autoRunsInFlight: z.number().int().default(0),
+      suspendedAutoRuns: z
+        .array(
+          z.object({
+            threadId: z.string(),
+            outcomeId: z.string(),
+            outcomeName: z.string(),
+            suspendedAt: z.number(),
+          }),
+        )
+        .default([]),
     }),
+  },
+
+  /** The threadIds with an Outcome run in flight; LRQ's start gate reads it
+   * so a queue never nudges a thread the decision model is judging. */
+  activeRuns: {
+    input: z.null(),
+    output: z.object({ threadIds: z.array(z.string()) }),
   },
 
   /** The Outcome library, as summary rows sorted by name. */

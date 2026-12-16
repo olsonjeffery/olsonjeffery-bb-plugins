@@ -36,6 +36,7 @@ import {
   effectiveTopPool,
   entryFromMetadata,
   LRQ_METADATA_KEY,
+  MAX_NUDGES_WITHOUT_PROGRESS,
   nextToStart,
   normalizeLrq,
   shouldSuppressStart,
@@ -275,6 +276,38 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
+   * Whether an Outcome run is IN FLIGHT against the thread right now — the
+   * Outcomes plugin's live view (its own one-run-per-thread flight guard),
+   * read through its `activeRuns` RPC with a short memo (the gate runs on
+   * hot events). An in-flight run is about to steer, stop, or resolve the
+   * thread; nudging over it is the queue fighting the very Outcome it
+   * attached. When Outcomes is unavailable the gate stays open: the
+   * progress backstop below still bounds the churn.
+   */
+  const inFlightMemo = { ids: null as Set<string> | null, read: 0 };
+  const IN_FLIGHT_MEMO_MS = 5_000;
+  async function outcomeRunInFlight(threadId: string): Promise<boolean> {
+    try {
+      if (inFlightMemo.ids === null || Date.now() - inFlightMemo.read >= IN_FLIGHT_MEMO_MS) {
+        const read = await callOutcomes(
+          "activeRuns",
+          {},
+          z.object({ threadIds: z.array(z.string()) }).passthrough(),
+        );
+        inFlightMemo.ids = new Set(read.threadIds);
+        inFlightMemo.read = Date.now();
+      }
+      return inFlightMemo.ids.has(threadId);
+    } catch (cause) {
+      bb.log.debug(
+        `in-flight Outcome run read failed for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      inFlightMemo.ids = null;
+      return false;
+    }
+  }
+
+  /**
    * Reconcile one LRQ's Outcome attachments against its CURRENT effective
    * top pool: pool members carry the Outcome, everyone else carries none.
    * Signature-guarded — an unchanged queue (the common sweep case) is a
@@ -377,6 +410,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     nudgedAt.delete(nudgeKey(lrqId, threadId));
     nudgeTimes.delete(threadId);
+    resetProgressBackstop(threadId);
     // The blocked thread leaves the pool: the reconcile detaches its Outcome
     // (an inactive thread is inert — nothing evaluates it) and promotes the
     // next queued thread, which picks the Outcome up as it enters.
@@ -427,6 +461,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     nudgedAt.delete(nudgeKey(lrqId, threadId));
     nudgeTimes.delete(threadId);
+    resetProgressBackstop(threadId);
     bb.log.info(`unblocked ${threadId}: re-queued at the back of lrq ${lrqId} (position ${position})`);
     await refreshParkedCache(threadId).catch(() => undefined);
     await refreshQueuedCounts(threadId).catch(() => undefined);
@@ -443,6 +478,116 @@ export default async function plugin(bb: BbPluginApi) {
       );
     }
     return { ...entry, blocked: false, position };
+  }
+
+  /**
+   * Resolve a parked thread — ONE path the `bb lrq mark` CLI and the
+   * `markThread` RPC share, so Outcomes side effects can resolve a thread
+   * without depending on the bb CLI being on the server's PATH:
+   *
+   * - `keep`: clear the resolution; the thread stays parked and dispatches
+   *   again (re-armed).
+   * - `done` / `failed`: a terminal resolution supersedes the blocked state
+   *   and sinks the thread to the BACK of its queue — its work is over, the
+   *   pool seat it held is vacated, and the next queued thread promotes
+   *   now. `failed` raises the user's attention event.
+   */
+  async function resolveThread(
+    threadId: string,
+    resolution: "keep" | "done" | "failed",
+    message: string,
+  ): Promise<void> {
+    const row = await parkedRow(threadId);
+    const lrqId = typeof row?.["lrqId"] === "string" ? (row["lrqId"] as string) : null;
+    if (row === null || lrqId === null) {
+      throw new LrqError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
+    }
+    const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
+      [key: string]: JsonValue;
+    };
+    if (resolution === "keep") {
+      // Clearing a resolution re-arms the thread: it stays parked but
+      // dispatches again (the admission hook only holds done/failed).
+      const nextRow = { ...(row as Record<string, unknown>) };
+      delete nextRow["resolution"];
+      delete nextRow["resolutionMessage"];
+      delete nextRow["resolvedAt"];
+      await writeEntry(threadId, {
+        ...metadata,
+        [LRQ_METADATA_KEY]: nextRow as { [key: string]: JsonValue },
+      });
+      nudgedAt.delete(nudgeKey(lrqId, threadId));
+      nudgeTimes.delete(threadId);
+      resetProgressBackstop(threadId);
+      bb.log.info(`marked ${threadId} keep: resolution cleared (stays in lrq ${lrqId})`);
+      announce();
+      return;
+    }
+    // A terminal resolution supersedes the blocked state and sinks the
+    // thread to the BACK of its queue: a resolved thread holds no
+    // top-pool slot, and the demotion vacates the pool seat it kept —
+    // the next queued thread promotes through the ordinary reconcile.
+    const queue = await lrqQueue(lrqId);
+    const positions = queue
+      .filter((candidate) => candidate.threadId !== threadId)
+      .map((candidate) => candidate.position);
+    const backPosition = positions.length === 0 ? 0 : Math.max(...positions) + 1;
+    await writeEntry(threadId, {
+      ...metadata,
+      [LRQ_METADATA_KEY]: {
+        ...clearBlockedFields(row as Record<string, unknown>),
+        position: backPosition,
+        queuedAt: Date.now(),
+        resolution,
+        ...(message !== "" ? { resolutionMessage: message } : {}),
+        resolvedAt: Date.now(),
+      } as { [key: string]: JsonValue },
+    });
+    nudgedAt.delete(nudgeKey(lrqId, threadId));
+    nudgeTimes.delete(threadId);
+    resetProgressBackstop(threadId);
+    bb.log.info(`marked ${threadId} ${resolution}: demoted to the back of lrq ${lrqId} (position ${backPosition})`);
+    if (resolution === "failed") {
+      // A failed thread raises an event for the user: unread + the
+      // needs-attention badge, plus a timeline note carrying the message.
+      try {
+        await bb.sdk.threads.markUnread({ threadId });
+        await bb.sdk.threads.updatePluginMetadata({
+          threadId,
+          set: { notice: { message: message || "Marked failed by its LRQ outcome", at: Date.now() } },
+        });
+        await bb.sdk.threads.send({
+          threadId,
+          input: [
+            {
+              type: "text",
+              text: `[LRQ] This thread was marked FAILED by its LRQ's outcome.${message !== "" ? ` Reason: ${message}` : ""}`,
+              mentions: [],
+            },
+          ],
+          mode: "steer-if-active",
+          originPluginId: bb.pluginId,
+        });
+      } catch (cause) {
+        bb.log.debug(
+          `failed-event raise skipped: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      }
+    }
+    const lrq = await readLrq(lrqId);
+    if (lrq !== null) {
+      // The demotion detaches the LRQ's Outcome (a resolved thread is not
+      // judged again) and promotes the next queued thread into the
+      // vacated pool slot.
+      await reconcileOutcomeAttachments(lrq).catch((cause) =>
+        bb.log.debug(`attachment reconcile after resolution failed: ${String(cause)}`),
+      );
+      await refreshParkedCache(threadId).catch(() => undefined);
+      void scheduleStart(lrq).catch((cause) =>
+        bb.log.debug(`start after resolution failed: ${String(cause)}`),
+      );
+    }
+    announce();
   }
 
   /** The dispatch hook's quiet path: unblock on user activity, never throw. */
@@ -703,6 +848,8 @@ export default async function plugin(bb: BbPluginApi) {
         lrqProviderId: entry.providerId ?? lrq.resource.providerId,
       },
     });
+    // A fresh park is a fresh chance: the progress backstop restarts.
+    resetProgressBackstop(threadId);
     bb.log.info(`parked ${threadId} into lrq "${lrq.name}" at position ${position}${top ? " (top)" : ""}`);
     // Queue discipline: a thread that entered with a turn ALREADY RUNNING
     // must not keep running below the top pool. The deferred parks
@@ -752,6 +899,7 @@ export default async function plugin(bb: BbPluginApi) {
     bb.log.info(`unparked ${threadId}`);
     parkedCache.delete(threadId);
     queuedCounts.delete(threadId);
+    resetProgressBackstop(threadId);
     // Any start nudge against this thread is moot once it leaves the queue.
     for (const key of [...nudgedAt.keys()]) {
       if (key.endsWith(`:${threadId}`)) nudgedAt.delete(key);
@@ -993,6 +1141,20 @@ export default async function plugin(bb: BbPluginApi) {
   // thread over and over is thrashing, not work.
   const nudgeTimes = new Map<string, number[]>();
 
+  // The progress backstop: start nudges the thread has received WITHOUT an
+  // answer in between (nudges are spaced minutes apart, so this counts
+  // restart cycles, not seconds). Whatever the cause — an Outcome whose
+  // verdict never resolves, a turn that keeps dying, a model that never
+  // finishes — a queue nudging a thread this many times without progress is
+  // not working; auto-block it and let the user decide. Cleared by: the
+  // thread producing an answer (a completed turn), a resolution, an
+  // unblock, a shift-out, a re-park, and a block (it resets when the user
+  // re-arms the thread).
+  const nudgesWithoutAnswer = new Map<string, number>();
+  const resetProgressBackstop = (threadId: string): void => {
+    nudgesWithoutAnswer.delete(threadId);
+  };
+
   async function scheduleStart(lrq: Lrq): Promise<void> {
     const queue = await lrqQueue(lrq.id);
     const ordered: Array<{
@@ -1037,6 +1199,7 @@ export default async function plugin(bb: BbPluginApi) {
     const gate = shouldSuppressStart({
       lastOutcomeRunAt: await lastOutcomeRunAt(lrq, next.threadId),
       lastNudgedAt: nudgedAt.get(nudgeKey(lrq.id, next.threadId)) ?? null,
+      outcomeRunInFlight: await outcomeRunInFlight(next.threadId),
       now: Date.now(),
     });
     if (gate.suppress) {
@@ -1061,6 +1224,26 @@ export default async function plugin(bb: BbPluginApi) {
     }
     recent.push(nowMs);
     nudgeTimes.set(next.threadId, recent);
+    // The progress backstop: this nudge arrives with no answer produced
+    // since the previous one. Past MAX_NUDGES_WITHOUT_PROGRESS consecutive
+    // progressless nudges, the queue is cycling, not working — auto-block
+    // the thread instead of nudging it again. The user is noticed with the
+    // reason (blockThread raises attention); their next message or `bb lrq
+    // unblock` re-queues it fresh.
+    const stalled = (nudgesWithoutAnswer.get(next.threadId) ?? 0) + 1;
+    if (stalled >= MAX_NUDGES_WITHOUT_PROGRESS) {
+      nudgesWithoutAnswer.delete(next.threadId);
+      bb.log.warn(
+        `auto-blocking ${next.threadId}: ${stalled} start nudges without the thread completing work`,
+      );
+      await blockThread(
+        next.threadId,
+        `auto-blocked: the queue nudged it ${stalled} times without the thread completing work. ` +
+          `Check the thread and its LRQ's Outcome (bb outcomes runs), then unblock or shift it out to re-queue.`,
+      ).catch((cause) => bb.log.debug(`progress auto-block failed for ${next.threadId}: ${String(cause)}`));
+      return;
+    }
+    nudgesWithoutAnswer.set(next.threadId, stalled);
     bb.log.info(`starting queued thread ${next.threadId} (top of lrq "${lrq.name}")`);
     // The roster moved: the thread leaves the parked state as it starts, so
     // every reader (the Group By LRQ sidebar, the composer badge) must
@@ -1188,8 +1371,14 @@ export default async function plugin(bb: BbPluginApi) {
     // going active IS the moment the pool rule bites.
     void enforceQueueDiscipline(thread.id).catch(() => undefined);
   });
-  bb.events.on("thread.idle", ({ thread }) => {
+  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
     runningIds.delete(thread.id);
+    // The thread PRODUCED something: its work progressed. The progress
+    // backstop counts start nudges without an answer in between, so a real
+    // answer (however partial) restarts the count.
+    if (typeof lastAssistantText === "string" && lastAssistantText.trim() !== "") {
+      resetProgressBackstop(thread.id);
+    }
     // Idle: a lower queue position may have room now. (The thread's attached
     // Outcome — the LRQ's assignment rides the thread — is judged by the
     // Outcomes plugin's own trigger system at this same moment; the LRQ
@@ -1522,6 +1711,18 @@ export default async function plugin(bb: BbPluginApi) {
       return { unblocked: entry !== null };
     },
 
+    /**
+     * Resolve a parked thread: keep (clear the resolution and re-arm), done,
+     * or failed. The Outcomes plugin's pluginRpc side effect resolves threads
+     * through this — no bb-CLI-on-PATH dependency — and the CLI's mark wraps
+     * the same shared path.
+     */
+    async markThread({ threadId, resolution, message }) {
+      await requireThread(threadId);
+      await resolveThread(threadId, resolution, message ?? "");
+      return { marked: true };
+    },
+
     async moveIntoTopPool({ threadId }) {
       await requireThread(threadId);
       return moveIntoTopPool(threadId);
@@ -1613,94 +1814,7 @@ export default async function plugin(bb: BbPluginApi) {
         return queueStatus(threadId);
       },
       queueOf: lrqQueue,
-      readMetadata: async (threadId) => {
-        const metadata = await bb.sdk.threads.getPluginMetadata({ threadId });
-        return (metadata as Record<string, unknown> | null) ?? null;
-      },
-      writeResolution: async (threadId, row) => {
-        const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
-          [key: string]: JsonValue;
-        };
-        await writeEntry(threadId, {
-          ...metadata,
-          [LRQ_METADATA_KEY]: row as { [key: string]: JsonValue },
-        });
-      },
-      markResolved: async (threadId, resolution, message) => {
-        const row = await parkedRow(threadId);
-        const lrqId = typeof row?.["lrqId"] === "string" ? (row["lrqId"] as string) : null;
-        if (row === null || lrqId === null) {
-          throw new PluginCliError(`${threadId} is not parked in any LRQ.`, { code: "not_found" });
-        }
-        // A terminal resolution supersedes the blocked state and sinks the
-        // thread to the BACK of its queue: a resolved thread holds no
-        // top-pool slot, and the demotion vacates the pool seat it kept —
-        // the next queued thread promotes through the ordinary reconcile.
-        const queue = await lrqQueue(lrqId);
-        const positions = queue
-          .filter((candidate) => candidate.threadId !== threadId)
-          .map((candidate) => candidate.position);
-        const backPosition = positions.length === 0 ? 0 : Math.max(...positions) + 1;
-        const metadata = ((await bb.sdk.threads.getPluginMetadata({ threadId })) ?? {}) as {
-          [key: string]: JsonValue;
-        };
-        await writeEntry(threadId, {
-          ...metadata,
-          [LRQ_METADATA_KEY]: {
-            ...clearBlockedFields(row as Record<string, unknown>),
-            position: backPosition,
-            queuedAt: Date.now(),
-            resolution,
-            ...(message !== "" ? { resolutionMessage: message } : {}),
-            resolvedAt: Date.now(),
-          } as { [key: string]: JsonValue },
-        });
-        nudgedAt.delete(nudgeKey(lrqId, threadId));
-        nudgeTimes.delete(threadId);
-        bb.log.info(`marked ${threadId} ${resolution}: demoted to the back of lrq ${lrqId} (position ${backPosition})`);
-        const lrq = await readLrq(lrqId);
-        if (lrq !== null) {
-          // The demotion detaches the LRQ's Outcome (a resolved thread is not
-          // judged again) and promotes the next queued thread into the
-          // vacated pool slot.
-          await reconcileOutcomeAttachments(lrq).catch((cause) =>
-            bb.log.debug(`attachment reconcile after resolution failed: ${String(cause)}`),
-          );
-          await refreshParkedCache(threadId).catch(() => undefined);
-          void scheduleStart(lrq).catch((cause) =>
-            bb.log.debug(`start after resolution failed: ${String(cause)}`),
-          );
-        }
-        announce();
-      },
-      raiseFailedEvent: async (threadId, message) => {
-        // A failed thread raises an event for the user: unread + the
-        // needs-attention badge the Outcomes plugin's row renderer draws,
-        // plus a timeline note carrying the resolution message.
-        try {
-          await bb.sdk.threads.markUnread({ threadId });
-          await bb.sdk.threads.updatePluginMetadata({
-            threadId,
-            set: { notice: { message: message || "Marked failed by its LRQ outcome", at: Date.now() } },
-          });
-          await bb.sdk.threads.send({
-            threadId,
-            input: [
-              {
-                type: "text",
-                text: `[LRQ] This thread was marked FAILED by its LRQ's outcome.${message !== "" ? ` Reason: ${message}` : ""}`,
-                mentions: [],
-              },
-            ],
-            mode: "steer-if-active",
-            originPluginId: bb.pluginId,
-          });
-        } catch (cause) {
-          bb.log.debug(
-            `failed-event raise skipped: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
-        }
-      },
+      resolveThread: (threadId, resolution, message) => resolveThread(threadId, resolution, message),
     }),
   );
 

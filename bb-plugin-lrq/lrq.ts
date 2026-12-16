@@ -326,16 +326,35 @@ export const THRASH_MAX_STARTS = 5;
 /** The rolling window the thrash counter counts nudges over. */
 export const THRASH_WINDOW_MS = 60_000;
 
+/**
+ * How many start nudges a top-pool thread may receive WITHOUT producing an
+ * answer in between before the queue auto-blocks it. The final backstop:
+ * nudges are spaced by NUDGE_SUPPRESS_MS, so this bounds a queue that
+ * restarts a thread over and over without the work ever completing —
+ * whatever the cause (an Outcome whose verdict never resolves, a turn that
+ * keeps dying, a model that never finishes). The user is noticed with the
+ * reason; unblocking (or shifting out and re-parking) re-arms the thread.
+ */
+export const MAX_NUDGES_WITHOUT_PROGRESS = 5;
+
 export function shouldSuppressStart(
   input: {
     /** When the thread's Outcome last ran against it (epoch ms), if ever. */
     lastOutcomeRunAt: number | null;
     /** When the LRQ last sent a start nudge to this thread, if ever. */
     lastNudgedAt: number | null;
+    /** True when an Outcome run against this thread is IN FLIGHT right now
+     * (the Outcomes plugin's `activeRuns` read). An in-flight run is about
+     * to act on the thread — steer, stop, or resolve it — and nudging over
+     * it fights the run the queue itself armed. */
+    outcomeRunInFlight?: boolean;
     /** Now, epoch ms. */
     now: number;
   },
 ): { suppress: boolean; reason: string } {
+  if (input.outcomeRunInFlight === true) {
+    return { suppress: true, reason: "an Outcome run is in flight against this thread" };
+  }
   if (input.lastOutcomeRunAt !== null && input.now - input.lastOutcomeRunAt < OUTCOME_RUN_SUPPRESS_MS) {
     return { suppress: true, reason: "the thread's Outcome just judged it" };
   }
