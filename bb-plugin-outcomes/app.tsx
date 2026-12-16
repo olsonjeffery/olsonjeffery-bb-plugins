@@ -57,9 +57,17 @@ function Dashboard({ subPath }: PluginNavPanelProps) {
     navigate.toPluginPanel(PANEL_PATH, { subPath: `new#${newNonceRef.current}` });
   };
 
-  const onSaved = (id: string) => {
+  // A save only carries the route when the editor asks for it — a new
+  // draft's first save while still mounted (the create flow's route swap).
+  // Every other save (an edit-route save, or a new draft's unmount flush as
+  // the user clicks elsewhere) just refreshes the rail: navigating to the
+  // saved id here was the "first click snaps back" bug — the editor's
+  // unmount flush fires after the user has already chosen another Outcome,
+  // and routing to the saved id yanked them back (the second click worked
+  // only because the flush had already landed).
+  const onSaved = (id: string, opts?: { followRoute: boolean }) => {
     list.reload();
-    goTo(id);
+    if (opts?.followRoute === true) goTo(id);
   };
 
   let content: ReactNode;

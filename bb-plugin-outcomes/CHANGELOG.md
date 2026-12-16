@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.6 — 2026-12-16
+
+- **The first click on another Outcome no longer snaps back.** Clicking a
+  different Outcome in the rail while the current one had pending edits
+  routed to it, the editor's unmount flush saved the pending edits, and the
+  app's `onSaved` handler unconditionally navigated to the SAVED id —
+  yanking the user back to the Outcome they had just left (the second
+  click worked only because the flush had already landed and there was
+  nothing left to save). Saves now carry an explicit `followRoute` flag:
+  only a new draft's first save while its editor is still mounted moves the
+  route (the create flow's swap from `new` to the stored row); an unmount
+  flush — the user heading elsewhere — refreshes the rail and navigates
+  nowhere.
+
 ## 0.9.5 — 2026-12-16
 
 - **Every pre-action mints a placeholder label** (`item_0`, `item_1`, …)

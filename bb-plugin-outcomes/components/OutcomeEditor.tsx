@@ -50,7 +50,13 @@ interface OutcomeEditorProps {
   stored: EditorOutcome | null;
   entries: DmqlEntrySummary[];
   rpc: OutcomesRpc;
-  onSaved: (id: string) => void;
+  /** Called after every confirmed autosave. `followRoute` is true only when
+   * the save should carry the route with it — a new draft's first save while
+   * the editor is still mounted (the create flow's route swap). An unmount
+   * flush (the user navigating elsewhere) never asks for navigation, or the
+   * app would yank the user back to the saved row — the "first click snaps
+   * back" bug. */
+  onSaved: (id: string, opts?: { followRoute: boolean }) => void;
   /** Called after a successful delete (the Outcome is gone server-side). */
   onDeleted: () => void;
 }
@@ -70,6 +76,11 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
   const savedRef = useRef<EditorOutcome | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  // Set by THIS effect's cleanup — registered before the autosave hook's, so
+  // on unmount the flag flips before the flush runs and the flush's save
+  // reports followRoute: false (the user is already heading elsewhere).
+  const leftRef = useRef(false);
+  useEffect(() => () => { leftRef.current = true; }, []);
 
   const selectedEntry = entries.find((entry) => entry.uniqueName === draft.dmqlEntry) ?? null;
   // The persona and LRQ dropdowns: loaded once, empty when their plugins
@@ -136,7 +147,7 @@ export function OutcomeEditor({ stored, entries, rpc, onSaved, onDeleted }: Outc
       // and a save that lands does not re-fire.
       savedRef.current = response.outcome as EditorOutcome;
       setError(null);
-      onSaved(response.id);
+      onSaved(response.id, { followRoute: stored === null && !leftRef.current });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       throw cause;
