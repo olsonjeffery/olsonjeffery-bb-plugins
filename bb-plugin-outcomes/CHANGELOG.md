@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.9 — 2026-12-16
+
+- **`modelStopped` now means "the thread went dormant".** The rule gained a
+  second match arm, reliably detectable at the turn-end moment: the model
+  gave its answer, had no follow-up, and the thread is now STOPPED with
+  nothing pending — no queued messages (a user's next prompt or another
+  plugin's held dispatch rows), no pending interaction (the agent isn't
+  mid-question to the user), no running background tasks. This was the
+  missing judgment moment for phase-end orchestrators: "Implementation:
+  Complete?"-style Outcomes with a `modelStopped` trigger never fired on a
+  genuine, answered completion. The original arm (an answerless turn-end —
+  halt/crash/stop) is unchanged; a thread still holding queued/held rows or
+  awaiting a user's answer is not dormant and does not fire. The cause
+  string in run records is now "trigger: model stopped (thread dormant)".
+  1 test updated (92 total).
+
 ## 0.9.8 — 2026-12-16
 
 - **The spawnThread side effect takes a direct LRQ target** (`lrqId`),

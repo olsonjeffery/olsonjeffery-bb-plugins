@@ -58,13 +58,17 @@ bb outcomes status [--json]               # trigger-system state (settings)
 - **Question**: the uniqueName of one DMQL entry (`noul` | `choice` | `score`).
   The constraints' kind must match the entry's kind — the run refuses otherwise.
 - **Trigger rules** (zero or more, OR'd, first-to-match wins, throttled per
-  (thread, outcome) by the cooldown setting): `modelStopped` (a turn-end
-  that ended WITHOUT an answer — a halt, a crash, a stall, a user's stop,
-  or another plugin's halt such as an LRQ park; the complement of
-  `afterEveryAnswer`. NOT a mid-turn hang detector — a hung turn is `hung`'s
-  job. Any stopped turn counts, so an Outcome that acts on the thread in a
-  way that causes more answerless turn-ends will re-fire: the auto-run
-  circuit breaker below is what keeps those cycles bounded),
+  (thread, outcome) by the cooldown setting): `modelStopped` (the thread
+  went DORMANT at turn end: either the turn ended WITHOUT an answer — a
+  halt, a crash, a stall, a user's stop, another plugin's halt such as an
+  LRQ park — or the model gave its answer, had no follow-up, and the thread
+  is now stopped with nothing pending: no queued messages, no pending
+  interaction, no running background tasks. An answered turn whose thread
+  still holds queued/held rows or awaits a user's answer does NOT fire it —
+  the quiet moment hasn't come. NOT a mid-turn hang detector — a hung turn
+  is `hung`'s job. Any dormancy counts, so an Outcome that acts on the
+  thread in a way that causes more dormant turn-ends will re-fire: the
+  auto-run circuit breaker below is what keeps those cycles bounded),
   `agentQuestion`
   (optional content injection), `hung` (minutes), `repetitiveToolCalls`
   (threshold/window, optional content injection), `contextWindow` (percent,

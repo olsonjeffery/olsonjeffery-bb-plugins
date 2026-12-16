@@ -28,16 +28,23 @@ function snapshot(overrides: Partial<TriggerSnapshot> = {}): TriggerSnapshot {
 }
 
 describe("matchRule", () => {
-  it("modelStopped matches a turn-end without an answer only", () => {
-    // "The model stopped responding": the turn ended with NO final answer.
-    // A healthy completion (an answer exists) never fires it — matching
-    // every turn-end judged (and often stopped) threads that had not even
-    // started working.
+  it("modelStopped matches an answerless turn-end OR a dormant thread", () => {
+    // "The model stopped responding": the thread went dormant at turn end —
+    // an answerless end (halt, crash, stop), OR an answered end with nothing
+    // pending (no queued rows, no pending interaction, no background tasks).
     expect(matchRule({ kind: "modelStopped" }, snapshot({ lastAssistantText: null }))).toBe("");
+    // An answered end on a DORMANT thread fires too — the model gave its
+    // answer, had no follow-up, and the thread is stopped.
+    expect(matchRule({ kind: "modelStopped" }, snapshot({ threadDormant: true }))).toBe("");
+    // An answered end with work still pending (held/queued rows, a pending
+    // interaction, background tasks) does NOT: the quiet moment hasn't come.
+    expect(matchRule({ kind: "modelStopped" }, snapshot({ threadDormant: false }))).toBeNull();
     expect(matchRule({ kind: "modelStopped" }, snapshot())).toBeNull();
-    expect(matchRule({ kind: "modelStopped" }, snapshot({ kind: "interaction" }))).toBeNull();
-    // afterEveryAnswer is its complement: a turn-end WITH an answer.
+    expect(matchRule({ kind: "modelStopped" }, snapshot({ kind: "interaction", threadDormant: true }))).toBeNull();
+    // afterEveryAnswer stays the plain complement: every answered turn-end,
+    // dormant or not.
     expect(matchRule({ kind: "afterEveryAnswer" }, snapshot())).toBe("");
+    expect(matchRule({ kind: "afterEveryAnswer" }, snapshot({ threadDormant: false }))).toBe("");
     expect(
       matchRule({ kind: "afterEveryAnswer" }, snapshot({ lastAssistantText: null })),
     ).toBeNull();

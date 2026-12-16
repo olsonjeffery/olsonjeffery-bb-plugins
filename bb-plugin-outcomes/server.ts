@@ -1166,8 +1166,11 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
     void (async () => {
       try {
-        const corpus = await deps.timelineCorpus(thread.id);
-        const head = await deps.headState(thread.id);
+        const [corpus, head, dormant] = await Promise.all([
+          deps.timelineCorpus(thread.id),
+          deps.headState(thread.id),
+          threadDormancy(thread.id),
+        ]);
         let contextUsagePercent: number | null = null;
         if (
           head !== null &&
@@ -1185,12 +1188,48 @@ export default async function plugin(bb: BbPluginApi) {
           contextUsagePercent,
           interactionContent: null,
           newEventText: "",
+          threadDormant: dormant,
         });
       } catch (cause) {
         bb.log.warn(`turn-end trigger evaluation failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
     })();
   });
+
+  /**
+   * The dormant check behind the widened `modelStopped`: the thread just
+   * went idle — it is dormant when NOTHING is pending: no queued messages
+   * (a user's next prompt, or another plugin's held dispatch rows), no
+   * pending interaction (the agent mid-question to the user), no running
+   * background tasks. Any of these means more work is about to happen and
+   * the quiet-moment judgment must wait. An unreadable signal counts as
+   * "nothing pending" for interactions/tasks (they are optional surfaces)
+   * and as "work pending" for queued messages (core, and the one that
+   * matters — a held row is work about to run).
+   */
+  async function threadDormancy(threadId: string): Promise<boolean> {
+    try {
+      const queued = await bb.sdk.threads.queuedMessages.list({ threadId });
+      if ((queued as { length?: unknown }).length !== 0) return false;
+    } catch {
+      return false;
+    }
+    const [interactions, tasks] = await Promise.all([
+      bb.sdk.threads.interactions
+        .list({ threadId } as never)
+        .then((rows) => (Array.isArray(rows) ? rows.length : 0))
+        .catch(() => 0),
+      bb.sdk.threads.experimental_backgroundTasks
+        .list({ threadId } as never)
+        .then((read) =>
+          Array.isArray((read as { backgroundTasks?: unknown[] })?.backgroundTasks)
+            ? (read as { backgroundTasks: unknown[] }).backgroundTasks.length
+            : 0,
+        )
+        .catch(() => 0),
+    ]);
+    return interactions === 0 && tasks === 0;
+  }
 
   bb.events.on("interaction.pending", ({ thread, interaction }) => {
     void (async () => {

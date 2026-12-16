@@ -31,18 +31,32 @@ export interface TriggerSnapshot {
   newEventText: string;
   /** For tick snapshots: how long the thread has been without activity. */
   hungIdleMs?: number;
+  /**
+   * Turn-end snapshots only: the thread went idle with NOTHING pending — no
+   * queued messages (a user's or a plugin's held rows), no pending
+   * interaction (the agent is not mid-question), no running background
+   * tasks. This is "the model finished its answer, had no follow-up, and
+   * the thread is now stopped" — the dormant state orchestrators judge.
+   */
+  threadDormant?: boolean;
 }
 
 /** The captured content a matched rule contributes, or null when no match. */
 export function matchRule(rule: TriggerRule, snapshot: TriggerSnapshot): string | null {
   switch (rule.kind) {
     case "modelStopped":
-      // "The model stopped responding": the turn ended WITHOUT an answer —
-      // a halt, a crash, a stall that never produced final text. Matching
-      // every turn-end fired the Outcome on healthy completions (and on the
-      // idle a park's halt or a user's stop produced), judging and often
-      // stopping threads that had not even started working.
-      return snapshot.kind === "turn-end" && snapshot.lastAssistantText === null ? "" : null;
+      // "The model stopped responding": the thread went DORMANT at turn end
+      // — either the turn ended WITHOUT an answer (a halt, a crash, a stop),
+      // or the model gave its answer, had no follow-up, and the thread is
+      // now stopped with nothing pending: no queued messages, no pending
+      // interaction, no running background tasks. A thread still holding
+      // queued/held rows (work is about to continue) or awaiting a user's
+      // answer is NOT dormant, and answering turns that feed more work never
+      // fire it — only the quiet moment where an orchestrator should judge.
+      return snapshot.kind === "turn-end" &&
+        (snapshot.lastAssistantText === null || snapshot.threadDormant === true)
+        ? ""
+        : null;
     case "afterEveryAnswer":
       return snapshot.kind === "turn-end" && snapshot.lastAssistantText !== null ? "" : null;
     case "agentQuestion":
@@ -136,7 +150,7 @@ export function outcomeHasRuleFor(
 export function triggerCause(rule: TriggerRule): string {
   switch (rule.kind) {
     case "modelStopped":
-      return "trigger: model stopped responding";
+      return "trigger: model stopped (thread dormant)";
     case "agentQuestion":
       return "trigger: model asked the user a question";
     case "hung":
