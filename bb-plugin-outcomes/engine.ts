@@ -655,6 +655,21 @@ async function fireSideEffect(
             `LRQ park failed: ${cause instanceof Error ? cause.message : String(cause)}`,
           );
         }
+      } else if (effect.kind === "spawnThread" && effect.lrqId !== undefined) {
+        // The direct LRQ target, covering the dequeue race: no LRQ
+        // assignment was staged (the running thread was already dequeued by
+        // a sibling effect in the same turn-end, or was never parked), so
+        // without this the spawned thread lands unparked on the default
+        // provider, outside the queue's resource discipline. Parked at the
+        // BACK: the source thread's work item already had its turn.
+        try {
+          await deps.parkOnLrq(effect.lrqId, threadId, false);
+          notes.push(`parked onto the effect's LRQ ${effect.lrqId} (no LRQ assignment was staged by the helpers)`);
+        } catch (cause) {
+          notes.push(
+            `LRQ park (effect target) failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          );
+        }
       }
       // The assignSameSpool helper: file the freshly spawned thread into the
       // running thread's spool (the Spools plugin's per-thread metadata). A

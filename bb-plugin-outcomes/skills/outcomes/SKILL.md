@@ -134,8 +134,14 @@ bb outcomes status [--json]               # trigger-system state (settings)
   (the same metadata the sidebar writes). A helper whose source assignment is
   missing — the thread is on the project checkout, not parked onto an LRQ,
   not in a spool — records a legible no-op (ok), never an error; the spawn
-  proceeds with its default placement. Helpers with no following spawn in the
-  slot are recorded as leftovers, not silently dropped.
+  proceeds with its default placement. The spawn effect's **direct LRQ
+  target** covers the dequeue race: when the source thread carried no LRQ
+  assignment at spawn time (already dequeued by a sibling effect in the
+  same turn-end, or never parked), a spawnThread with `lrqId` set parks the
+  new thread onto that queue (at the back) instead of landing unparked on
+  the default provider; the staged helper wins when it staged. Helpers with
+  no following spawn in the slot are recorded as leftovers, not silently
+  dropped.
 - **Resolving an LRQ thread**: when the running thread is parked in a Linear
   Resource Queue and the Outcome's verdict should resolve it, prefer the
   `pluginRpc` side effect — plugin `lrq`, method `markThread`, input

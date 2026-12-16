@@ -52,6 +52,23 @@ describe("normalizeOutcome: spawn-continuity helpers", () => {
     ]);
   });
 
+  it("keeps a spawnThread's direct lrqId", () => {
+    const outcome = normalizeOutcome(
+      input(noul([{ kind: "spawnThread", prompt: "go", lrqId: " lrq_1 " }])),
+      1,
+    );
+    if (outcome.constraints.kind !== "noul") throw new Error("wrong kind");
+    const effect = outcome.constraints.successSlot.sideEffects[0]!;
+    expect(effect).toMatchObject({ kind: "spawnThread", prompt: "go", lrqId: "lrq_1" });
+    // Blank/absent stays absent — never an explicitly-undefined key.
+    const bare = normalizeOutcome(
+      input(noul([{ kind: "spawnThread", prompt: "go", lrqId: "   " }])),
+      1,
+    );
+    if (bare.constraints.kind !== "noul") throw new Error("wrong kind");
+    expect(bare.constraints.successSlot.sideEffects[0]).toEqual({ kind: "spawnThread", prompt: "go" });
+  });
+
   it("keeps an assign* helper nested inside a decision branch", () => {
     const outcome = normalizeOutcome(
       input(
@@ -206,6 +223,58 @@ describe("fireSideEffects: spawn continuity", () => {
       { threadId: "thr_src", runId: "run_1" },
     );
     expect(parks).toEqual([{ lrqId: "lrq_1", threadId: "thr_new", top: true }]);
+  });
+
+  it("the spawn's direct lrqId covers the dequeue race: source unparked → park the spawn anyway", async () => {
+    // The running thread was ALREADY dequeued when this run fired (a sibling
+    // effect's shiftOut won the race, or it was never parked): the helper
+    // stages nothing, and without a direct target the spawned thread lands
+    // unparked on the default provider, outside the queue's discipline.
+    const { deps, parks } = fakeDeps({ threadLrq: async () => null });
+    const results = await fireSideEffects(
+      deps,
+      {
+        id: "s",
+        label: "win",
+        sideEffects: [
+          { kind: "assignSameLrq" },
+          { kind: "spawnThread", prompt: "review it", lrqId: "lrq_fallback" },
+        ],
+      },
+      { threadId: "thr_src", runId: "run_1" },
+    );
+    expect(parks).toEqual([{ lrqId: "lrq_fallback", threadId: "thr_new", top: false }]);
+    expect(results[1]?.ok).toBe(true);
+    expect(results[1]?.detail).toContain("parked onto the effect's LRQ lrq_fallback");
+  });
+
+  it("the staged helper wins over the spawn's direct lrqId (no double park)", async () => {
+    const { deps, parks } = fakeDeps();
+    const results = await fireSideEffects(
+      deps,
+      {
+        id: "s",
+        label: "win",
+        sideEffects: [
+          { kind: "assignSameLrq" },
+          { kind: "spawnThread", prompt: "go", lrqId: "lrq_fallback" },
+        ],
+      },
+      { threadId: "thr_src", runId: "run_1" },
+    );
+    expect(parks).toEqual([{ lrqId: "lrq_1", threadId: "thr_new", top: false }]);
+    expect(results[1]?.detail).toContain('parked onto LRQ "Review"');
+  });
+
+  it("a spawn's direct lrqId parks in a standalone run with no thread", async () => {
+    const { deps, parks } = fakeDeps();
+    const results = await fireSideEffects(
+      deps,
+      { id: "s", label: "win", sideEffects: [{ kind: "spawnThread", prompt: "go", lrqId: "lrq_direct" }] },
+      { threadId: null, runId: "run_1" },
+    );
+    expect(parks).toEqual([{ lrqId: "lrq_direct", threadId: "thr_new", top: false }]);
+    expect(results[0]?.ok).toBe(true);
   });
 
   it("does not leak one spawn's continuity into a second spawn", async () => {

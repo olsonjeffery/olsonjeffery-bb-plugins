@@ -905,33 +905,54 @@ function SideEffectFields({
       );
     case "spawnThread":
       return (
-        <div className="flex flex-1 items-center gap-1">
-          <Input
-            className="h-6 flex-1 text-xs"
-            value={effect.prompt}
-            placeholder="prompt for the new thread"
-            onChange={(event) => onChange({ ...effect, prompt: event.target.value })}
-          />
+        <div className="flex flex-1 flex-col gap-1">
+          <div className="flex items-center gap-1">
+            <Input
+              className="h-6 flex-1 text-xs"
+              value={effect.prompt}
+              placeholder="prompt for the new thread"
+              onChange={(event) => onChange({ ...effect, prompt: event.target.value })}
+            />
+            <NativeSelect
+              className="h-6 w-44 text-xs"
+              value={effect.personaId ?? ""}
+              title={personas.length === 0 ? "The Personas plugin is not installed" : "Bind the spawned thread to a persona"}
+              onChange={(event) =>
+                onChange(
+                  event.target.value === ""
+                    // Key ABSENT, never `personaId: undefined` — an
+                    // explicitly-undefined property makes the autosave's RPC
+                    // payload fail the host's JSON validation.
+                    ? { kind: effect.kind, prompt: effect.prompt, ...(effect.lrqId !== undefined ? { lrqId: effect.lrqId } : {}) }
+                    : { ...effect, personaId: event.target.value },
+                )
+              }
+            >
+              <option value="">no persona</option>
+              {personas.map((persona) => (
+                <option key={persona.id} value={persona.id}>
+                  {persona.emoji !== undefined ? `${persona.emoji} ` : ""}
+                  {persona.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
           <NativeSelect
-            className="h-6 w-44 text-xs"
-            value={effect.personaId ?? ""}
-            title={personas.length === 0 ? "The Personas plugin is not installed" : "Bind the spawned thread to a persona"}
+            className="h-6 w-full text-xs"
+            value={effect.lrqId ?? ""}
+            title={lrqs.length === 0 ? "The LRQ plugin has no queues" : "Park the spawned thread onto this LRQ when no same-LRQ assignment was staged"}
             onChange={(event) =>
               onChange(
                 event.target.value === ""
-                  // Key ABSENT, never `personaId: undefined` — an
-                  // explicitly-undefined property makes the autosave's RPC
-                  // payload fail the host's JSON validation.
-                  ? { kind: effect.kind, prompt: effect.prompt }
-                  : { ...effect, personaId: event.target.value },
+                  ? { kind: effect.kind, prompt: effect.prompt, ...(effect.personaId !== undefined ? { personaId: effect.personaId } : {}) }
+                  : { ...effect, lrqId: event.target.value },
               )
             }
           >
-            <option value="">no persona</option>
-            {personas.map((persona) => (
-              <option key={persona.id} value={persona.id}>
-                {persona.emoji !== undefined ? `${persona.emoji} ` : ""}
-                {persona.name}
+            <option value="">no direct LRQ target (parks only via the assign same LRQ helper)</option>
+            {lrqs.map((lrq) => (
+              <option key={lrq.id} value={lrq.id}>
+                park on "{lrq.name}" if this thread isn't parked
               </option>
             ))}
           </NativeSelect>

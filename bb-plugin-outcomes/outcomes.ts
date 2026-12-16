@@ -169,6 +169,13 @@ export type SideEffect =
       kind: "spawnThread"; // c. spawn a new thread + prompt, optionally as a Persona
       prompt: string;
       personaId?: string; // the Personas plugin's persona id, when set
+      /**
+       * A DIRECT LRQ target: when the assignSameLrq helper staged nothing
+       * (the running thread was not parked — it may have been dequeued in
+       * the same turn-end that fired this run), the spawned thread parks
+       * onto THIS LRQ instead of landing unparked on the default provider.
+       * The helper wins when it staged; this only covers the fallback. */
+      lrqId?: string;
     }
   | {
       kind: "assignSameProject"; // spawn-continuity helper: the spawned thread joins the running thread's project
@@ -455,7 +462,13 @@ function normalizeSideEffect(raw: unknown, what: string, depth = 0): SideEffect 
     case "spawnThread": {
       const prompt = assertNonEmptyString(raw["prompt"], `${what} spawnThread side effect's prompt`, { max: 20_000 });
       const personaId = typeof raw["personaId"] === "string" && raw["personaId"].trim() !== "" ? raw["personaId"].trim() : undefined;
-      return { kind: "spawnThread", prompt, ...(personaId !== undefined ? { personaId } : {}) };
+      const lrqId = typeof raw["lrqId"] === "string" && raw["lrqId"].trim() !== "" ? raw["lrqId"].trim() : undefined;
+      return {
+        kind: "spawnThread",
+        prompt,
+        ...(personaId !== undefined ? { personaId } : {}),
+        ...(lrqId !== undefined ? { lrqId } : {}),
+      };
     }
     case "assignSameProject":
     case "assignSameWorktree":

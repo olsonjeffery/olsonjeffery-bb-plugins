@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.8 — 2026-12-16
+
+- **The spawnThread side effect takes a direct LRQ target** (`lrqId`),
+  closing the dequeue race that bit the review pipeline: the persona
+  outcome's phase-end spawn copies the running thread's LRQ assignment —
+  but the LRQ's own completion judgment can dequeue that thread in the
+  SAME turn-end, and when it wins the race the spawn found nothing to
+  copy and the review landed UNPARKED on the default provider, outside
+  the queue's resource discipline. Now: when the assignSameLrq helper
+  staged nothing, a spawn effect carrying `lrqId` parks the new thread
+  onto that queue (at the back — the source thread's work item already
+  had its turn); the staged helper wins when it staged (no double park);
+  standalone runs (no thread) park too. The editor's spawn row gains an
+  LRQ picker ("park on … if this thread isn't parked"). 4 new tests (92
+  total).
+
 ## 0.9.7 — 2026-12-16
 
 - **Side effects are re-orderable.** Every side-effect row in the editor
