@@ -81,11 +81,24 @@ bb outcomes status [--json]               # trigger-system state (settings)
   needs-attention badge carrying the reason), and the suspension clears
   when the user opens the thread or runs the Outcome manually.
   `bb outcomes status` lists runs in flight and suspended pairs.
+- **`requestRun` RPC** (the downstream-judgment seam): another plugin (the
+  LRQ's head-finished-a-turn judgment) can request one auto run of an
+  attached Outcome against a thread. The request rides the same auto-run
+  discipline — enabled + attached + auto-triggers on, the flight guard, the
+  cooldown, and the circuit breaker (it counts toward the cap and can be
+  suspended) — but never re-arms a suspended pair; only a user action does.
 - **Answer constraints**: per kind — `noul` has success/failure/below-threshold
   slots; `choice` has one slot per choice plus below-threshold; `score` has one
   ascending point slot per spectrum position plus below-threshold. The answer's
-  confidence (read defensively from the response, defaulting to 1.0) must meet
-  the threshold or the below-threshold slot fires.
+  confidence must meet the threshold or the below-threshold slot fires. For
+  `noul`: an explicit confidence field in the response is used as-is; a bare
+  probability-only answer's confidence is the DOMINANT verdict's strength —
+  max(p, 1−p) — so a confident NO (p = 0.04) reaches the failure slot (old
+  derivations buried confident NOs in below-threshold) and a success verdict
+  still needs the model to lean yes (p ≥ 0.5) at the stated certainty.
+  `stringMatch` needles scan AGENT output only — tool calls and agent message
+  deltas, never the user's or a plugin's own messages, so a needle matching a
+  queue nudge's text cannot self-fire the Outcome on a stale answer.
 - **Side effects** per slot (0..20): every side effect's string inputs
   substitute the **`@thread_id` token** with the running thread's ID at fire
   time (e.g. pass the thread ID to a bash call); with no thread in the run

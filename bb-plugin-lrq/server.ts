@@ -308,6 +308,38 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
+   * Judge the head when it finishes a turn: an idle WITH an answer from a
+   * top-pool thread whose LRQ carries an Outcome requests one run of that
+   * Outcome through the Outcomes plugin's `requestRun` RPC. This is the
+   * queue's own judgment moment — an Outcome whose trigger rules don't
+   * cover answered turn-ends (a `modelStopped`-only setup, a dead
+   * stringMatch) would otherwise NEVER judge a completed turn, and the
+   * thread would sit in its pool re-nudged forever. The request rides the
+   * trigger system's full auto-run discipline (cooldown, flight guard,
+   * circuit breaker), so it cannot stack or loop beyond what the trigger
+   * system itself allows; an Outcomes build without the method (or any
+   * refusal) is a debug log and the queue continues as before.
+   */
+  async function requestHeadJudgment(lrq: Lrq, threadId: string): Promise<void> {
+    if (lrq.outcomeId === null) return;
+    try {
+      await callOutcomes(
+        "requestRun",
+        {
+          threadId,
+          outcomeId: lrq.outcomeId,
+          cause: `[LRQ] "${lrq.name}" head finished a turn — judging for keep / done / failed`,
+        },
+        z.object({ requested: z.boolean() }).passthrough(),
+      );
+    } catch (cause) {
+      bb.log.debug(
+        `head-judgment request failed for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+  }
+
+  /**
    * Reconcile one LRQ's Outcome attachments against its CURRENT effective
    * top pool: pool members carry the Outcome, everyone else carries none.
    * Signature-guarded — an unchanged queue (the common sweep case) is a
@@ -1376,9 +1408,8 @@ export default async function plugin(bb: BbPluginApi) {
     // The thread PRODUCED something: its work progressed. The progress
     // backstop counts start nudges without an answer in between, so a real
     // answer (however partial) restarts the count.
-    if (typeof lastAssistantText === "string" && lastAssistantText.trim() !== "") {
-      resetProgressBackstop(thread.id);
-    }
+    const answered = typeof lastAssistantText === "string" && lastAssistantText.trim() !== "";
+    if (answered) resetProgressBackstop(thread.id);
     // Idle: a lower queue position may have room now. (The thread's attached
     // Outcome — the LRQ's assignment rides the thread — is judged by the
     // Outcomes plugin's own trigger system at this same moment; the LRQ
@@ -1391,6 +1422,22 @@ export default async function plugin(bb: BbPluginApi) {
       if (row === null || typeof row["lrqId"] !== "string") return;
       const lrq = await readLrq(row["lrqId"]).catch(() => null);
       if (lrq === null) return;
+      // The judgment moment: a top-pool head that just finished a turn WITH
+      // an answer gets one run of the LRQ's Outcome requested (keep / done /
+      // failed), regardless of whether the Outcome's own triggers cover
+      // answered turn-ends. Resolved and blocked threads are not judged.
+      if (
+        answered &&
+        lrq.outcomeId !== null &&
+        row["resolution"] !== "done" &&
+        row["resolution"] !== "failed" &&
+        row["blocked"] !== true
+      ) {
+        const queue = await lrqQueue(lrq.id).catch(() => []);
+        if (effectiveTopPool(queue, lrq.topPoolSize).has(thread.id)) {
+          await requestHeadJudgment(lrq, thread.id);
+        }
+      }
       await scheduleStart(lrq).catch(() => undefined);
     })().catch(() => undefined);
   });

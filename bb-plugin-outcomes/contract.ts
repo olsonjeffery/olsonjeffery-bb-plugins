@@ -132,6 +132,16 @@ export const rpcContract = defineRpcContract({
     input: z.null(),
     output: z.object({ threadIds: z.array(z.string()) }),
   },
+  /** Request one auto run of an attached Outcome against a thread (the LRQ's
+   * head-finished-a-turn judgment). Shares the trigger system's full auto-run
+   * discipline: enabled + attached + cooldown + circuit breaker + the
+   * one-run-per-thread flight guard. Never re-arms a suspended pair. */
+  requestRun: {
+    input: z
+      .object({ threadId: z.string(), outcomeId: z.string(), cause: z.string().optional() })
+      .strict(),
+    output: z.object({ requested: z.boolean(), reason: z.string().nullable().optional() }),
+  },
 
   /** The Outcome library, as summary rows sorted by name. */
   listOutcomes: {

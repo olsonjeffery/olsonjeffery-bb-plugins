@@ -87,22 +87,18 @@ export function parseAnswer(
   const entry = extractAnswerEntry(response, index, uniqueName);
   const confidenceRaw = entry ? firstDefined(entry, ["confidence", "score", "probability", "certainty"]) : undefined;
   let confidence = num(confidenceRaw);
+  // Whether the confidence was the response's OWN certainty claim or was
+  // derived below from the answer value. For noul the derivation matters:
+  // see the dominant-verdict note in the branch.
+  const confidenceExplicit = confidence !== null;
   // The live noul/choice/score answer carries its value under the kind-named
-  // field (e.g. {"type":"noul","noul":0.53}); the noul yes-chance doubles as
-  // the confidence when no separate field exists.
+  // field (e.g. {"type":"noul","noul":0.53}).
   const valueRaw = entry
     ? firstDefined(entry, ["value", "noul", "choice", "selected", "answer", "probability", "result", "score", "point", "index"])
     : undefined;
-  if (confidence === null && typeof valueRaw === "number") {
+  if (!confidenceExplicit && typeof valueRaw === "number") {
     confidence = valueRaw >= 0 && valueRaw <= 1 ? valueRaw : null;
   }
-  const effectiveConfidence = confidence ?? 1.0;
-
-  const base = {
-    kind,
-    confidence: effectiveConfidence,
-    raw: entry,
-  };
 
   if (kind === "noul") {
     const yes =
@@ -110,14 +106,40 @@ export function parseAnswer(
       (typeof valueRaw === "boolean" ? (valueRaw ? 1 : 0) : null) ??
       (str(valueRaw) !== null ? (["yes", "true"].includes((str(valueRaw) ?? "").toLowerCase()) ? 1 : str(valueRaw) !== null ? 0 : null) : null);
     const yesProbability = yes !== null ? Math.min(Math.max(yes, 0), 1) : null;
+    // The confidence in a bare probability-only noul answer is the strength
+    // of the DOMINANT verdict — max(p, 1−p) — never the raw yes-chance.
+    // Using the raw probability as the confidence made a CONFIDENT NO
+    // (p = 0.04) land in the below-threshold slot instead of the failure
+    // slot, and pushed the success bar to "the model must say p ≥
+    // threshold"; a queue-judging outcome could then never retire its
+    // threads in either direction. An explicit confidence field (the
+    // model's own certainty claim) is used as-is.
+    const effectiveConfidence = confidenceExplicit
+      ? (confidence as number)
+      : yesProbability !== null
+        ? Math.max(yesProbability, 1 - yesProbability)
+        : 1.0;
+    const base = {
+      kind,
+      confidence: effectiveConfidence,
+      raw: entry,
+    };
     return {
       ...base,
       yesProbability,
       selected: null,
       pointIndex: null,
-      summary: `yes-probability ${yesProbability === null ? "unreadable" : yesProbability.toFixed(2)}, confidence ${effectiveConfidence.toFixed(2)}`,
+      summary: `yes-probability ${yesProbability === null ? "unreadable" : yesProbability.toFixed(2)}, confidence ${effectiveConfidence.toFixed(2)}${!confidenceExplicit && yesProbability !== null ? " (dominant-verdict strength)" : ""}`,
     };
   }
+
+  const effectiveConfidence = confidence ?? 1.0;
+
+  const base = {
+    kind,
+    confidence: effectiveConfidence,
+    raw: entry,
+  };
 
   if (kind === "choice") {
     let selected: string | number | null = null;

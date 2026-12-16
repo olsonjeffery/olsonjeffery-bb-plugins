@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.3 — 2026-12-16
+
+- **The head is judged when it finishes a turn.** A top-pool thread going
+  idle WITH an answer now requests one run of the LRQ's Outcome through
+  the Outcomes plugin's `requestRun` RPC. Until now the judgment depended
+  entirely on the Outcome's own trigger rules — and a `modelStopped`-only
+  setup (or a stringMatch needle that can no longer appear in agent
+  output, after Outcomes 0.9.3's agent-only scan) NEVER fires on a
+  completed, answered turn, so finished threads sat in their pool being
+  re-nudged forever while the queue starved behind them. The request
+  rides the trigger system's full auto-run discipline (cooldown, flight
+  guard, circuit breaker), so it cannot stack or loop beyond what that
+  system allows; an Outcomes build without the method degrades to the old
+  behavior with a debug log.
+
 ## 0.9.2 — 2026-12-15
 
 - The `activeRuns` gate call passed `{}` where the Outcomes contract

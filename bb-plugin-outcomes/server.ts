@@ -758,6 +758,46 @@ export default async function plugin(bb: BbPluginApi) {
       return { threadIds: [...inFlightRuns.keys()] };
     },
 
+    /**
+     * Request one auto run of an attached Outcome against a thread — the
+     * seam downstream plugins (the LRQ's head-finished-a-turn judgment) use
+     * when the Outcome's own trigger rules don't cover the moment. Shares
+     * EVERY auto-run discipline with the trigger system: enabled + attached
+     * + auto-triggers on, the one-run-per-thread flight guard, the cooldown,
+     * and the circuit breaker (a request counts toward the cap and can be
+     * suspended by it; it is NOT a manual run and never re-arms a pair).
+     */
+    async requestRun({ threadId, outcomeId, cause }) {
+      const outcome = await readOutcome(outcomeId);
+      if (outcome === null) return { requested: false, reason: `no outcome ${outcomeId}` };
+      if (!outcome.enabled) return { requested: false, reason: "the outcome is disabled" };
+      const engine = await readEngineSettings();
+      if (!engine.autoTriggersEnabled) return { requested: false, reason: "auto-triggers are disabled" };
+      const attached = await readAttachments(threadId);
+      if (!attached.includes(outcomeId)) {
+        return { requested: false, reason: "the outcome is not attached to the thread" };
+      }
+      if ((inFlightRuns.get(threadId) ?? 0) > 0) {
+        return { requested: false, reason: "an Outcome run is already in flight against this thread" };
+      }
+      if (!activeCooldown.tryFire(threadId, outcomeId, Date.now())) {
+        return { requested: false, reason: "the (thread, outcome) pair is inside its cooldown" };
+      }
+      const admitted = admitAutoRun(threadId, outcome, engine);
+      if (!admitted.admitted) return { requested: false, reason: admitted.reason ?? "held" };
+      bb.log.info(`outcome "${outcome.name}" firing on request: ${cause ?? "downstream plugin request"} on ${threadId}`);
+      void runWithFlightGuard(threadId, () =>
+        executeOutcome(deps, {
+          outcome,
+          threadId,
+          cause: cause ?? "downstream plugin request",
+        }),
+      ).catch((runCause) => {
+        bb.log.warn(`requested run failed: ${runCause instanceof Error ? runCause.message : String(runCause)}`);
+      });
+      return { requested: true, reason: null };
+    },
+
     async listOutcomes() {
       return { outcomes: (await listOutcomes()).map(outcomeSummary) };
     },
@@ -1010,6 +1050,63 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
+  /**
+   * The auto-run admission both the trigger system and the LRQ's judgment
+   * requests share: the circuit-breaker gate (cap + suspension), the
+   * suspension side effects (first breach suspends and notices), and the
+   * history record on admit. The in-flight guard and cooldown are the
+   * caller's (they differ per path).
+   */
+  function admitAutoRun(
+    threadId: string,
+    outcome: Outcome,
+    engine: { maxAutoRunsPerThread: number },
+  ): { admitted: boolean; reason: string | null } {
+    const key = pairKey(threadId, outcome.id);
+    const gate = autoRunGate({
+      history: autoRunHistory.get(key) ?? [],
+      suspendedAt: autoRunSuspendedAt.get(key) ?? null,
+      now: Date.now(),
+      maxRuns: engine.maxAutoRunsPerThread,
+    });
+    if (!gate.allow) {
+      // First cap rejection suspends the pair and notices the user once;
+      // later rejections during the suspension stay quiet debug lines.
+      if (!autoRunSuspendedAt.has(key)) {
+        autoRunSuspendedAt.set(key, Date.now());
+        bb.log.warn(
+          `auto-run circuit breaker: outcome "${outcome.name}" on ${threadId} — ${gate.reason}; suspending auto-runs for 30 minutes (opening the thread or a manual run re-arms them)`,
+        );
+        if (!autoRunNoticed.has(key)) {
+          autoRunNoticed.add(key);
+          void deps
+            .raiseNoticeFlag(
+              threadId,
+              `Outcomes suspended auto-runs of "${outcome.name}" on this thread: ${gate.reason}. ` +
+                `Check the thread and the Outcome's triggers — opening the thread clears the suspension.`,
+              "auto-run-breaker",
+            )
+            .catch((cause) => {
+              bb.log.debug(
+                `breaker notice failed for ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+              );
+            });
+        }
+      } else {
+        bb.log.debug(`auto-run held for "${outcome.name}" on ${threadId}: ${gate.reason}`);
+      }
+      return { admitted: false, reason: gate.reason };
+    }
+    // The suspension expired and the gate allows again: drop the stale
+    // suspension (and its notice latch, so a NEW cap breach notifies).
+    if (autoRunSuspendedAt.has(key)) {
+      autoRunSuspendedAt.delete(key);
+      autoRunNoticed.delete(key);
+    }
+    recordRunHistory(threadId, outcome.id);
+    return { admitted: true, reason: null };
+  }
+
   async function evaluateSnapshot(snapshot: TriggerSnapshot): Promise<void> {
     const engine = await readEngineSettings();
     if (!engine.autoTriggersEnabled) return;
@@ -1044,46 +1141,8 @@ export default async function plugin(bb: BbPluginApi) {
       const match = rulesMatchingKind(outcome.triggers, snapshot);
       if (match === null) continue;
       if (!activeCooldown.tryFire(snapshot.threadId, outcome.id, Date.now())) continue;
-      const gate = autoRunGate({
-        history: autoRunHistory.get(pairKey(snapshot.threadId, outcome.id)) ?? [],
-        suspendedAt: autoRunSuspendedAt.get(pairKey(snapshot.threadId, outcome.id)) ?? null,
-        now: Date.now(),
-        maxRuns: engine.maxAutoRunsPerThread,
-      });
-      if (!gate.allow) {
-        // First cap rejection suspends the pair and notices the user once;
-        // later rejections during the suspension stay quiet debug lines.
-        if (!autoRunSuspendedAt.has(pairKey(snapshot.threadId, outcome.id))) {
-          autoRunSuspendedAt.set(pairKey(snapshot.threadId, outcome.id), Date.now());
-          bb.log.warn(
-            `auto-run circuit breaker: outcome "${outcome.name}" on ${snapshot.threadId} — ${gate.reason}; suspending auto-runs for 30 minutes (opening the thread or a manual run re-arms them)`,
-          );
-          if (!autoRunNoticed.has(pairKey(snapshot.threadId, outcome.id))) {
-            autoRunNoticed.add(pairKey(snapshot.threadId, outcome.id));
-            void deps
-              .raiseNoticeFlag(
-                snapshot.threadId,
-                `Outcomes suspended auto-runs of "${outcome.name}" on this thread: ${gate.reason}. ` +
-                  `Check the thread and the Outcome's triggers — opening the thread clears the suspension.`,
-                "auto-run-breaker",
-              )
-              .catch((cause) => {
-                bb.log.debug(
-                  `breaker notice failed for ${snapshot.threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-                );
-              });
-          }
-        } else {
-          bb.log.debug(`auto-run held for "${outcome.name}" on ${snapshot.threadId}: ${gate.reason}`);
-        }
-        continue;
-      }
-      // The suspension expired and the gate allows again: drop the stale
-      // suspension (and its notice latch, so a NEW cap breach notifies).
-      if (autoRunSuspendedAt.has(pairKey(snapshot.threadId, outcome.id))) {
-        autoRunSuspendedAt.delete(pairKey(snapshot.threadId, outcome.id));
-        autoRunNoticed.delete(pairKey(snapshot.threadId, outcome.id));
-      }
+      const admitted = admitAutoRun(snapshot.threadId, outcome, engine);
+      if (!admitted.admitted) continue;
       bb.log.info(`outcome "${outcome.name}" firing: ${triggerCause(match.rule)} on ${snapshot.threadId}`);
       const extra = [
         `[Outcomes auto-trigger] ${triggerCause(match.rule)}`,
@@ -1091,7 +1150,6 @@ export default async function plugin(bb: BbPluginApi) {
       ]
         .filter(Boolean)
         .join("\n");
-      recordRunHistory(snapshot.threadId, outcome.id);
       void runWithFlightGuard(snapshot.threadId, () =>
         executeOutcome(deps, {
           outcome,
@@ -1194,6 +1252,7 @@ export default async function plugin(bb: BbPluginApi) {
         });
         const fresh = events
           .filter((row) => last === undefined || row.seq > last)
+          .filter(isAgentOutputRow)
           .map((row) => stringifyEventData(row["data"]));
         await evaluateSnapshot({
           kind: "events",
@@ -1209,6 +1268,28 @@ export default async function plugin(bb: BbPluginApi) {
       }
     })();
   });
+
+  /**
+   * The events-stream stringMatch scans FRESH AGENT OUTPUT — tool calls,
+   * agent message deltas, command output — never the user's or a plugin's
+   * own messages. Scanning everything made a trigger self-fire: an LRQ's
+   * start nudge ("[LRQ] This thread entered the top pool…") is a user
+   * message row, and an Outcome whose needle matched it judged the thread's
+   * STALE last answer seconds after the nudge, before the nudged turn had
+   * even run. item/started and item/completed rows carry an item whose
+   * type discriminates userMessage from agentMessage/toolCall/plan; the
+   * item/* delta and progress rows are agent-produced by construction, and
+   * every non-item row (turn/*, system/*, provider/*, client/*, thread/*)
+   * is lifecycle noise, not output.
+   */
+  function isAgentOutputRow(row: { type?: unknown; data?: unknown }): boolean {
+    if (typeof row["type"] !== "string" || !row["type"].startsWith("item/")) return false;
+    const data = row["data"];
+    if (isJsonObject(data) && isJsonObject(data["item"]) && data["item"]["type"] === "userMessage") {
+      return false;
+    }
+    return true;
+  }
 
   function stringifyEventData(data: unknown): string {
     if (data === null || data === undefined) return "";

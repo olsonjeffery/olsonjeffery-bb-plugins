@@ -26,6 +26,17 @@ fashion.
   namespace); deleting the plugin's data orphans nothing — unparked threads
   are ordinary threads.
 
+**The head is judged when it finishes a turn**: a top-pool thread going idle
+WITH an answer gets one run of the LRQ's Outcome requested through the
+Outcomes plugin's `requestRun` RPC — keep / done / failed — regardless of
+whether the Outcome's own trigger rules cover answered turn-ends. An
+Outcome whose triggers never fire on a completed turn (a
+`modelStopped`-only setup, a stringMatch whose needle can no longer appear
+in agent output) judges through this path, so a finished thread resolves
+instead of sitting in its pool being re-nudged. The request rides the
+trigger system's full auto-run discipline (cooldown, flight guard, circuit
+breaker), so it never stacks or loops beyond what that system allows.
+
 ## Configuration (the settings page is the UI)
 
 There is no sidebar. Settings → Installed plugins → **Linear Resource Queue**

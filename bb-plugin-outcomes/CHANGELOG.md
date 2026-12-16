@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.3 — 2026-12-16
+
+- **Noul confidence is the dominant verdict's strength** (answer routing
+  fix — the reason an LRQ could never retire completed threads). For a
+  probability-only noul answer the old derivation used the raw yes-chance
+  as the confidence, so a CONFIDENT NO (p = 0.04) failed the threshold and
+  landed in the below-threshold slot instead of the failure slot, and a
+  success verdict required the model to say p ≥ threshold outright. A
+  local model's mushy probabilities (0.04–0.44 observed) then meant every
+  judgment of "is this thread complete?" routed to below-threshold → the
+  keep-steer → forever, and no thread ever reached `markThread done`.
+  Now: explicit confidence fields are used as-is; a bare probability's
+  confidence is max(p, 1−p) — p = 0.04 reads as confidence 0.96 → failure
+  slot, p = 0.9 → success slot, an uncertain 0.53 stays below-threshold.
+  The run record names the derivation ("dominant-verdict strength").
+- **The events-stream stringMatch scans agent output only.** The scan read
+  every fresh event row, so an Outcome whose needle matched a QUEUE NUDGE's
+  text ("[LRQ] This thread entered the top pool…") self-fired on the
+  nudge's own user-message row and judged the thread's STALE last answer
+  before the nudged turn had even run — the observed every-3-minutes run
+  cadence. The scan now covers item/* rows only, excludes userMessage
+  items, and skips all lifecycle rows; plugin and user messages can no
+  longer trigger stringMatch Outcomes.
+- **`requestRun` RPC** — the downstream-judgment seam: request one auto run
+  of an attached Outcome against a thread, sharing the trigger system's
+  full auto-run discipline (enabled + attached + flight guard + cooldown +
+  circuit breaker) but never re-arming a suspended pair. The LRQ's
+  head-judgment rides it.
+
 ## 0.9.2 — 2026-12-15
 
 - **The pluginRpc side effect's JSON input is editable.** The editor

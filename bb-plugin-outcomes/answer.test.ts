@@ -71,10 +71,24 @@ describe("parseAnswer", () => {
     expect(answer.yesProbability).toBeCloseTo(0.9);
   });
 
-  it("doubles a bare 0..1 value as confidence when no field exists", () => {
+  it("a bare probability-only answer's confidence is the dominant verdict's strength", () => {
+    // A confident NO (p = 0.04) must read as confidence 0.96 and reach the
+    // FAILURE slot — the old derivation (confidence = the raw yes-chance)
+    // sent every confident NO to below-threshold and pinned the success bar
+    // at "p ≥ threshold", so a queue-judging outcome could never retire its
+    // threads in either direction.
     const answer = parseAnswer("noul", { answers: [{ value: 0.4 }] }, 0);
-    expect(answer.confidence).toBe(0.4);
+    expect(answer.confidence).toBeCloseTo(0.6);
     expect(answer.yesProbability).toBeCloseTo(0.4);
+    const sureNo = parseAnswer("noul", { answers: [{ value: 0.04 }] }, 0);
+    expect(sureNo.confidence).toBeCloseTo(0.96);
+    expect(routeAnswer({ ...NOUL, confidenceThreshold: 0.75 }, sureNo)).toMatchObject({
+      slot: { id: "no" },
+      reason: "failure",
+    });
+    // An explicit confidence field (the model's own claim) is used as-is.
+    const explicit = parseAnswer("noul", { answers: [{ value: 0.04, confidence: 0.3 }] }, 0);
+    expect(explicit.confidence).toBe(0.3);
   });
 
   it("defaults to confidence 1.0 when the response carries none", () => {
