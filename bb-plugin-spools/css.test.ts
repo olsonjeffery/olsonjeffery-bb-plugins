@@ -49,6 +49,26 @@ describe("app.css", () => {
     }
   });
 
+  it("the active thread's highlight outranks the LRQ parked tints (cascade order)", () => {
+    // The .spooler-row-lrq / -lrq-top tints tie .spooler-row-active on
+    // specificity and sit LATER in the file — before the active-lrq rules
+    // were added, they painted over the open thread's highlight in the
+    // Group By LRQ view. Guard both the rules' existence AND their order:
+    // they must come after every parked-tint rule they must beat.
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const lastTint = stripped.lastIndexOf(".spooler-row-lrq-top > .spooler-row-main");
+    const activePlain = stripped.indexOf(".spooler-row-lrq.spooler-row-active > .spooler-row-main");
+    const activeTop = stripped.indexOf(".spooler-row-lrq-top.spooler-row-active > .spooler-row-main");
+    expect(lastTint).toBeGreaterThan(-1);
+    expect(activePlain).toBeGreaterThan(lastTint);
+    expect(activeTop).toBeGreaterThan(activePlain);
+    // The top-pool row keeps its green identity under the active ring.
+    const topRule = rules().find(
+      (rule) => rule.selector === ".spooler-row-lrq-top.spooler-row-active > .spooler-row-main",
+    );
+    expect(topRule?.body).toMatch(/var\(--success\)/);
+  });
+
   it("lets a swiped-away row fold shut whatever its density", () => {
     // The compact and two-line rules set a min-height at the same specificity
     // and come later in the file, so only !important lets the fold win.

@@ -4,6 +4,26 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.18.3 — 2026-12-16
+
+### Fixed — the selected/open thread highlights in the Group By LRQ view
+
+- **The active thread's highlight no longer loses the cascade to the LRQ
+  tints.** The `.spooler-row-lrq` (muted) and `.spooler-row-lrq-top`
+  (green, the running thread) backgrounds sat ~550 lines after the base
+  `.spooler-row-active` rule at the same specificity — so clicking a
+  parked thread navigated to it with NO visible emphasis, and the running
+  thread's green swallowed its own open state. Two rules now sit AFTER the
+  tints (same specificity, later order): a plain parked row opened in the
+  main pane paints the active surface, and the top-pool row keeps its
+  green identity UNDER the emphasis — opening the running thread deepens
+  the tint (25% success over the active surface) and adds the active ring
+  instead of replacing the green. Checkbox selection (`.spooler-row-selected`)
+  keeps its `!important` and outranks every state here, as before. A
+  cascade-order guard in css.test.ts pins the rules after the tints they
+  must beat; a selection regression test covers ctrl-click in the LRQ view
+  (486 total).
+
 ## 0.18.2 — 2026-12-16
 
 ### Fixed — thread tags now appear on newly created threads

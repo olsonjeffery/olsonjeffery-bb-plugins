@@ -1491,6 +1491,31 @@ a.spooler-row-main:hover {
   font-style: italic;
 }
 
+/* Group By LRQ: the ACTIVE (open) thread's highlight must outrank the
+   parked tints. The base .spooler-row-active rule sits ~550 lines earlier;
+   the .spooler-row-lrq* rules above tie it on specificity and win on order,
+   so clicking a parked thread navigated to it with NO visible emphasis, and
+   the running (top-pool) thread's green swallowed its own active state too.
+   These rules sit AFTER the tints: same specificity, later order — active
+   wins the cascade. The top-pool row keeps its green identity underneath:
+   opening the running thread deepens the tint and adds the active ring
+   instead of replacing the green. Selection (spooler-row-selected) keeps
+   its !important and outranks every state here. */
+.spooler-row-lrq.spooler-row-active > .spooler-row-main {
+  background: var(--state-active, var(--accent, var(--muted)));
+}
+
+.spooler-row-lrq-top.spooler-row-active > .spooler-row-main {
+  background: color-mix(
+    in srgb,
+    var(--success) 25%,
+    var(--state-active, var(--accent, var(--muted)))
+  );
+  box-shadow:
+    inset 2px 0 0 var(--success),
+    inset 0 0 0 1px var(--state-active, var(--accent, var(--muted)));
+}
+
 .spooler-row-sub-blocked {
   font-style: italic;
   font-size: var(--text-xs);

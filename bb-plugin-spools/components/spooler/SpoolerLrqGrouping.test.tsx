@@ -593,3 +593,27 @@ describe("useLrq pure helpers", () => {
     });
   });
 });
+
+describe("Group By LRQ — selection emphasis", () => {
+  it("ctrl-clicking an LRQ row arms the selection highlight like any other row", async () => {
+    pinSdk(true);
+    const slot = render(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Group by LRQ" }));
+    await waitFor(() =>
+      expect(slot.container.querySelector(".spooler-lrq-dot")).not.toBeNull(),
+    );
+    // The row's main anchor CARRIES the data-sidebar-thread-id (the selector
+    // must not look for a descendant row-main inside it — the first version
+    // of this test did and never found the row).
+    const rowMain = (await waitFor(() => {
+      const found = slot.container.querySelector(
+        '[data-sidebar-thread-id="thr_top"].spooler-row-main',
+      ) as HTMLElement | null;
+      expect(found).not.toBeNull();
+      return found!;
+    })) as HTMLElement;
+    const row = rowMain.closest(".spooler-row") as HTMLElement;
+    fireEvent.click(rowMain, { ctrlKey: true });
+    await waitFor(() => expect(row.className).toContain("spooler-row-selected"));
+  });
+});
