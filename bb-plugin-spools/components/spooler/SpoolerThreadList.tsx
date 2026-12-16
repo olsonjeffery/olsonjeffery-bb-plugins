@@ -524,8 +524,17 @@ export function SpoolerThreadList({
   // Thread Tags (bb-plugin-thread-tags) state for the row badges and the
   // spool cards' title-bar rollup. Everything degrades to "no badges" when
   // the other plugin is absent; the hook survives a bare sdk fake too.
+  // The visible thread ids ride along: their composition changing (a new
+  // thread) arms the hook's delayed re-read, so a tag the Personas pill
+  // dispatch assigned a beat after the thread appeared paints within
+  // seconds instead of waiting for a poll floor or a remount.
+  const watchedThreadIds = useMemo(
+    () => threads.map((thread) => thread.id),
+    [threads],
+  );
   const threadTags = useThreadTags(
     sdk as unknown as Parameters<typeof useThreadTags>[0],
+    watchedThreadIds,
   );
   const tagFor = threadTags.tagFor;
   const threadTagsState = threadTags.state;

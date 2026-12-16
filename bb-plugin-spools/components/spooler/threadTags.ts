@@ -7,7 +7,7 @@
 // quietly when the plugin is absent: no badges, no extra requests beyond one
 // failed availability probe.
 import { z } from "zod";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRealtime, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 
 /** The other plugin's installed id ("thread-tags"). */
@@ -222,13 +222,41 @@ export interface UseThreadTagsResult {
 }
 
 /**
+ * How long after the list's thread composition changes the delayed tag
+ * re-read waits: a new thread's tag is typically assigned a beat AFTER the
+ * thread exists (the Personas pill dispatch tags the fresh thread through
+ * thread-tags' RPC the moment it binds), so the row paints before the
+ * badge's data is there — and until the next tags-changed fires, nothing
+ * else tells this hook to look again.
+ */
+const ARRIVAL_REFRESH_DELAY_MS = 3_000;
+
+/**
+ * The tag state's poll floor while the sidebar shows — the same pattern as
+ * the Group By LRQ view's live floor. THE REASON IT EXISTS: bb's realtime
+ * channels are PLUGIN-SCOPED — `useRealtime` delivers only the listening
+ * plugin's own publishes, so thread-tags' `tags-changed` (fired by every
+ * write, including Personas' auto-assignment) is INVISIBLE here by design;
+ * the cross-plugin signals this hook can actually receive are none. The
+ * poll is the only live update path that works across plugins; a poll is a
+ * poll, so it never fires faster than the floor.
+ */
+const TAG_POLL_FLOOR_MS = 15_000;
+
+/**
  * Reads the other plugin's tag state for the sidebar's badges. Refreshes: on
- * mount, on thread-tags' `tags-changed` signal, and on the app reconnecting
- * (missed signals) plus bb's `plugins-changed` (install/enable while the list
- * is open). Every failure degrades to "unavailable" — the list never holds a
+ * mount, on thread-tags' `tags-changed` signal, on the app reconnecting
+ * (missed signals), on bb's `plugins-changed` (install/enable while the list
+ * is open), and — when `watchThreadIds` is given — a few seconds after the
+ * list's thread COMPOSITION changes (a thread was created, archived or
+ * deleted), catching tags assigned just after a new thread's arrival.
+ * Every failure degrades to "unavailable" — the list never holds a
  * spinner or state for the badges it cannot read.
  */
-export function useThreadTags(sdk: TagsSdkClient | null): UseThreadTagsResult {
+export function useThreadTags(
+  sdk: TagsSdkClient | null,
+  watchThreadIds?: readonly string[],
+): UseThreadTagsResult {
   const [state, setState] = useState<TagState | null>(null);
   const [status, setStatus] = useState<UseThreadTagsResult["status"]>("idle");
 
@@ -275,6 +303,41 @@ export function useThreadTags(sdk: TagsSdkClient | null): UseThreadTagsResult {
   // Missed or quiet writes arrive through the shared realtime connection.
   useRealtime(THREAD_TAGS_CHANNEL, () => void refresh());
   useRealtime(PLUGINS_CHANGED_CHANNEL, () => void refresh());
+  // The arrival re-read: when the list's thread composition changes, look
+  // again a few seconds later for tags assigned just after the new thread
+  // appeared. Debounced (a burst of creations costs one read) and keyed on
+  // the ids' SIGNATURE, so status churn on existing threads never triggers
+  // it — only a created/archived/deleted thread does. The first observation
+  // (mount) is skipped: the mount refresh above already covers it.
+  const idsSignature = (watchThreadIds ?? []).join(",");
+  const seenIdsSignatureRef = useRef<string | null>(null);
+  const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (watchThreadIds === undefined) return;
+    const previous = seenIdsSignatureRef.current;
+    seenIdsSignatureRef.current = idsSignature;
+    if (previous === null || previous === idsSignature) return;
+    if (arrivalTimerRef.current !== null) clearTimeout(arrivalTimerRef.current);
+    arrivalTimerRef.current = setTimeout(() => {
+      arrivalTimerRef.current = null;
+      void refresh();
+    }, ARRIVAL_REFRESH_DELAY_MS);
+    return () => {
+      if (arrivalTimerRef.current !== null) {
+        clearTimeout(arrivalTimerRef.current);
+        arrivalTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idsSignature, refresh]);
+  // The poll floor: cross-plugin realtime signals cannot arrive here
+  // (plugin-scoped channels — see TAG_POLL_FLOOR_MS), so while the sidebar
+  // shows, the tag state re-reads on a steady floor and every write thread-
+  // tags didn't tell us about settles within one tick.
+  useEffect(() => {
+    const timer = setInterval(() => void refresh(), TAG_POLL_FLOOR_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
   const connection = useRealtimeConnectionState();
   useEffect(() => {
     // The first transition is "connecting" → "connected": reconcile once so

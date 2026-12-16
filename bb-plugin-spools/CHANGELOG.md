@@ -4,6 +4,27 @@ All notable changes to Spools are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.18.2 — 2026-12-16
+
+### Fixed — thread tags now appear on newly created threads
+
+- **The tag state refreshes live again — via a poll floor, because bb's
+  realtime channels are plugin-scoped.** `useRealtime` delivers only the
+  LISTENING plugin's own publishes, so the `tags-changed` subscription in
+  the Spools sidebar could never hear thread-tags' signals (including
+  Personas' auto-assignment through `thread_set_tag`, which does publish)
+  — new threads showed untagged until the sidebar remounted. While the
+  list is open, the tag state now re-reads on a 15-second floor (the same
+  pattern as the Group By LRQ view's live poll), so any missed signal
+  settles within one tick.
+- **New-thread arrivals get a fast path**: when the list's thread
+  COMPOSITION changes (a thread created, archived, deleted), the tag state
+  re-reads ~3 seconds later — debounced to one read per burst, keyed on
+  the ids' signature so status churn on existing threads never triggers it.
+  A tag the Personas pill dispatch assigned a beat after the thread
+  appeared now paints within seconds instead of waiting a full poll.
+  Hook tests cover both triggers (484 total).
+
 ## 0.18.1 — 2026-12-14
 
 ### Fixed
