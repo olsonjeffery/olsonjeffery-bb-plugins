@@ -239,7 +239,8 @@ export interface SpawnContinuity {
   lrq?: {
     lrqId: string;
     lrqName: string | null;
-    /** True = the top pool; otherwise a queue position to match. */
+    /** True = force the top pool; otherwise the spawned thread parks at
+     * the BACK of the queue — a spawn never jumps the queue. */
     top: boolean;
     position: number | null;
   };
@@ -581,10 +582,15 @@ async function fireSpawnHelper(
       continuity.lrq = {
         lrqId: assignment.lrqId,
         lrqName: assignment.lrqName,
-        top: effect.top === true || assignment.inTopPool,
+        // A spawn NEVER jumps the queue: the spawned thread parks at the
+        // BACK unless the effect explicitly asks for the top pool. The
+        // running thread's own top-pool seat does NOT inherit — the head
+        // being judged is exactly the thread whose phase just ended, and
+        // its spawn must wait its turn like everyone else.
+        top: effect.top === true,
         position: assignment.position,
       };
-      return `same LRQ${assignment.lrqName !== null ? ` "${assignment.lrqName}"` : ` ${assignment.lrqId}`} (${effect.top === true ? "top pool" : assignment.inTopPool ? "top pool (inherited)" : `position ${assignment.position ?? "?"}`}) staged for the slot's spawned thread`;
+      return `same LRQ${assignment.lrqName !== null ? ` "${assignment.lrqName}"` : ` ${assignment.lrqId}`} (${effect.top === true ? "top pool" : "back of the queue"}) staged for the slot's spawned thread`;
     }
     case "assignSameSpool": {
       const membership = await deps.threadSpool(context.threadId);
@@ -645,7 +651,7 @@ async function fireSideEffect(
           await deps.parkOnLrq(
             continuity.lrq.lrqId,
             threadId,
-            continuity.lrq.top || continuity.lrq.position === 0,
+            continuity.lrq.top === true,
           );
           notes.push(
             `parked onto LRQ${continuity.lrq.lrqName !== null ? ` "${continuity.lrq.lrqName}"` : ` ${continuity.lrq.lrqId}`}`,

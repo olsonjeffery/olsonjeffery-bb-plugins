@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.10 — 2026-12-16
+
+- **A spawned thread never jumps the LRQ queue.** The assignSameLrq helper
+  inherited the running thread's top-pool seat: the head being judged was
+  by definition in the top pool, so every phase-end spawn (a review thread)
+  parked onto the TOP of the queue and started immediately — exactly what
+  the user did not want. The spawn now parks at the BACK unless the
+  assignSameLrq effect explicitly says `top: true`; the source's own pool
+  seat and its position 0 no longer inherit, and the direct lrqId fallback
+  (already back-of-queue) is unchanged. The editor's assignSameLrq "top
+  pool" checkbox stays as the one way to jump. 1 test extended (92 total).
+
 ## 0.9.9 — 2026-12-16
 
 - **`modelStopped` now means "the thread went dormant".** The rule gained a

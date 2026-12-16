@@ -208,7 +208,7 @@ describe("fireSideEffects: spawn continuity", () => {
     expect(results[1]?.detail).toContain("parked onto LRQ \"Review\"");
   });
 
-  it("honors the top-pool override and an inherited top-pool position", async () => {
+  it("honors the explicit top-pool override and never inherits the source's seat", async () => {
     const { deps, parks } = fakeDeps();
     await fireSideEffects(
       deps,
@@ -223,6 +223,26 @@ describe("fireSideEffects: spawn continuity", () => {
       { threadId: "thr_src", runId: "run_1" },
     );
     expect(parks).toEqual([{ lrqId: "lrq_1", threadId: "thr_new", top: true }]);
+
+    // A spawn NEVER jumps the queue: even when the source thread holds a
+    // top-pool seat (the head being judged), the spawned thread parks at
+    // the BACK unless the effect explicitly said top.
+    const headSource = fakeDeps({
+      threadLrq: async () => ({ lrqId: "lrq_1", lrqName: "Review", position: 0, inTopPool: true }),
+    });
+    await fireSideEffects(
+      headSource.deps,
+      {
+        id: "s",
+        label: "win",
+        sideEffects: [
+          { kind: "assignSameLrq" },
+          { kind: "spawnThread", prompt: "go" },
+        ],
+      },
+      { threadId: "thr_src", runId: "run_1" },
+    );
+    expect(headSource.parks).toEqual([{ lrqId: "lrq_1", threadId: "thr_new", top: false }]);
   });
 
   it("the spawn's direct lrqId covers the dequeue race: source unparked → park the spawn anyway", async () => {

@@ -133,7 +133,8 @@ bb outcomes status [--json]               # trigger-system state (settings)
   worktree helper reuses the running thread's environment at spawn; the LRQ
   helper parks the spawned thread onto the running thread's Linear Resource
   Queue through the LRQ plugin (`top: true` forces the top pool; otherwise
-  the running thread's position is matched); the spool helper files the
+  the spawned thread parks at the BACK of the queue — a spawn never jumps
+  the queue, and the running thread's own top-pool seat does not inherit); the spool helper files the
   spawned thread into the running thread's spool through the Spools plugin
   (the same metadata the sidebar writes). A helper whose source assignment is
   missing — the thread is on the project checkout, not parked onto an LRQ,
